@@ -36,8 +36,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+ML_DIR = BACKEND_DIR.parent / "ml"
+for project_dir in (BACKEND_DIR, ML_DIR):
+    if str(project_dir) not in sys.path:
+        sys.path.insert(0, str(project_dir))
 
 os.environ.setdefault(
     "DATABASE_URL",

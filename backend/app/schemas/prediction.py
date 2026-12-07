@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -122,4 +123,44 @@ class PredictionRunResponse(PredictionRead):
     records_analysed: int = Field(
         ge=0,
         description="Number of parsed records the classification was derived from.",
+    )
+    prediction_source: Literal["model", "rules_fallback"] = Field(
+        default="rules_fallback",
+        description="Which path decided this classification.",
+    )
+    model_status: Literal["loaded", "unavailable"] = Field(
+        default="unavailable",
+        description="Whether the validated ML artifact was used for this run.",
+    )
+    model_name: str | None = Field(
+        default=None,
+        description="Identifier recorded in the served model artifact.",
+    )
+    model_version: str | None = Field(
+        default=None,
+        description="Version recorded in the served model artifact.",
+    )
+    model_artifact: str | None = Field(
+        default=None,
+        description="Filename of the served model artifact.",
+    )
+    model_sha256: str | None = Field(
+        default=None,
+        description="SHA-256 digest of the served model artifact.",
+    )
+    class_probabilities: dict[str, float] | None = Field(
+        default=None,
+        description="Mean per-class model probability, when the model path decided.",
+    )
+    confidence_caveat: str | None = Field(
+        default=None,
+        description="Limitation attached to a model confidence score.",
+    )
+    fallback_reason: str | None = Field(
+        default=None,
+        description="Why the rule path decided instead of the model.",
+    )
+    matched_rules: tuple[str, ...] = Field(
+        default_factory=tuple,
+        description="Rule descriptions that fired when the rule path decided.",
     )

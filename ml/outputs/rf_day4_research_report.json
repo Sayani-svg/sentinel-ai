@@ -1,0 +1,573 @@
+{
+  "evaluation_data": "validation partition only",
+  "experiment": "random_forest_day4_research_evaluation",
+  "fit_isolation": {
+    "artifact_training_rows": 1980426,
+    "code_evidence": "baseline_runner.py builds train and validation subsets from split.rows('train') and split.rows('validation'), then passes only the train subset as TrainingRequest.dataset; model_training.py fits estimator.fit(request.dataset.feature_matrix, request.dataset.label_codes).",
+    "consistent": true,
+    "declared_split_rows": {
+      "test": 423717,
+      "train": 1980426,
+      "validation": 423722
+    },
+    "fit_rows_matching_training_partition": true,
+    "observed_split_rows": {
+      "test": 423717,
+      "train": 1980426,
+      "validation": 423722
+    },
+    "pairwise_index_overlaps": {
+      "train_test": 0,
+      "train_validation": 0,
+      "validation_test": 0
+    },
+    "report_training_rows": 1980426,
+    "report_validation_rows": 423722,
+    "test_rows_materialized_for_research": 0,
+    "test_rows_scored_for_research": 0,
+    "test_rows_used_for_fit": 0,
+    "validation_rows_used_for_fit": 0
+  },
+  "limitations": [
+    "Metrics describe one deterministic validation split, not a time-forward holdout.",
+    "The test partition was never materialized, scored, or used for model selection.",
+    "The Random Forest used class_weight='balanced'; probabilities are ranking signals, not calibrated risk estimates.",
+    "PR-AUC depends on class prevalence and is hard to interpret for classes with single-digit support.",
+    "Permutation importance can dilute or split credit between correlated flow features.",
+    "Rows excluded by the loader for non-finite or unsupported values are outside this evaluation.",
+    "No model was retrained, tuned, or changed for this report."
+  ],
+  "metrics": {
+    "accuracy": 0.9641250631310151,
+    "confusion_matrix": {
+      "class_order": [
+        "Benign",
+        "DoS",
+        "DDoS",
+        "PortScan",
+        "Bot",
+        "BruteForce",
+        "WebAttack",
+        "Infiltration"
+      ],
+      "column_label": "predicted class",
+      "column_totals": [
+        327036,
+        47256,
+        21747,
+        23313,
+        437,
+        2100,
+        1829,
+        4
+      ],
+      "matrix": [
+        [
+          326428,
+          9720,
+          2670,
+          192,
+          166,
+          27,
+          1653,
+          2
+        ],
+        [
+          57,
+          37427,
+          1,
+          3,
+          0,
+          1,
+          1,
+          0
+        ],
+        [
+          74,
+          2,
+          19041,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          288,
+          105,
+          35,
+          23118,
+          0,
+          10,
+          3,
+          0
+        ],
+        [
+          22,
+          0,
+          0,
+          0,
+          271,
+          0,
+          0,
+          0
+        ],
+        [
+          10,
+          1,
+          0,
+          0,
+          0,
+          2062,
+          0,
+          0
+        ],
+        [
+          154,
+          1,
+          0,
+          0,
+          0,
+          0,
+          172,
+          0
+        ],
+        [
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2
+        ]
+      ],
+      "row_label": "true class",
+      "row_totals": [
+        340858,
+        37490,
+        19117,
+        23559,
+        293,
+        2073,
+        327,
+        5
+      ],
+      "total": 423722
+    },
+    "evaluation_split": "validation",
+    "highest_false_negative_rates": [
+      {
+        "class": "Infiltration",
+        "f1": 0.4444444444444444,
+        "false_negative_rate": 0.6,
+        "false_negatives": 3,
+        "pr_auc_average_precision": 0.4917772518128412,
+        "precision": 0.5,
+        "recall": 0.4,
+        "roc_auc_ovr": 0.8997349646108135,
+        "support": 5
+      },
+      {
+        "class": "WebAttack",
+        "f1": 0.15955473098330242,
+        "false_negative_rate": 0.4740061162079511,
+        "false_negatives": 155,
+        "pr_auc_average_precision": 0.10425944409931251,
+        "precision": 0.09404045926735921,
+        "recall": 0.5259938837920489,
+        "roc_auc_ovr": 0.9839398205123121,
+        "support": 327
+      },
+      {
+        "class": "Bot",
+        "f1": 0.7424657534246575,
+        "false_negative_rate": 0.07508532423208192,
+        "false_negatives": 22,
+        "pr_auc_average_precision": 0.7339778853968084,
+        "precision": 0.620137299771167,
+        "recall": 0.9249146757679181,
+        "roc_auc_ovr": 0.9964282264760619,
+        "support": 293
+      },
+      {
+        "class": "PortScan",
+        "f1": 0.9864311315924219,
+        "false_negative_rate": 0.018718960906659875,
+        "false_negatives": 441,
+        "pr_auc_average_precision": 0.9785799556679932,
+        "precision": 0.9916355681379487,
+        "recall": 0.9812810390933401,
+        "roc_auc_ovr": 0.9939211936338199,
+        "support": 23559
+      },
+      {
+        "class": "BruteForce",
+        "f1": 0.9882578480709322,
+        "false_negative_rate": 0.005306319343945972,
+        "false_negatives": 11,
+        "pr_auc_average_precision": 0.9962626843539354,
+        "precision": 0.981904761904762,
+        "recall": 0.994693680656054,
+        "roc_auc_ovr": 0.9994620957200501,
+        "support": 2073
+      }
+    ],
+    "macro_f1": 0.764229200413542,
+    "macro_weighted_gap": {
+      "analysis": "Weighted-F1 exceeds macro-F1 by 0.202614. Weighted-F1 averages class F1 in proportion to support, so Benign (340858 rows, 80.44% of validation) dominates it. Macro-F1 gives every class equal weight and exposes weak rare classes such as Infiltration (5 rows).",
+      "dominant_class": "Benign",
+      "dominant_class_support": 340858,
+      "rarest_class": "Infiltration",
+      "rarest_class_support": 5,
+      "support_ratio_max_over_min": 68171.6,
+      "support_shares": {
+        "Benign": 0.804437815360071,
+        "Bot": 0.0006914911191771963,
+        "BruteForce": 0.0048923586691274,
+        "DDoS": 0.0451168454788753,
+        "DoS": 0.08847782272338939,
+        "Infiltration": 1.1800189747051132e-05,
+        "PortScan": 0.05560013405015553,
+        "WebAttack": 0.0007717324094571441
+      },
+      "weighted_minus_macro": 0.2026141962102298
+    },
+    "per_class": [
+      {
+        "class": "Benign",
+        "f1": 0.977484451125478,
+        "false_negative_rate": 0.0423343445070968,
+        "false_negatives": 14430,
+        "pr_auc_average_precision": 0.9969790608116584,
+        "precision": 0.998140877456916,
+        "recall": 0.9576656554929032,
+        "roc_auc_ovr": 0.989392120689783,
+        "support": 340858
+      },
+      {
+        "class": "DoS",
+        "f1": 0.8832747268307649,
+        "false_negative_rate": 0.001680448119498533,
+        "false_negatives": 63,
+        "pr_auc_average_precision": 0.9172165573829508,
+        "precision": 0.7920052480108346,
+        "recall": 0.9983195518805015,
+        "roc_auc_ovr": 0.9949157480817837,
+        "support": 37490
+      },
+      {
+        "class": "DDoS",
+        "f1": 0.9319205168363351,
+        "false_negative_rate": 0.003975519171418109,
+        "false_negatives": 76,
+        "pr_auc_average_precision": 0.9407376152459899,
+        "precision": 0.8755690440060698,
+        "recall": 0.9960244808285819,
+        "roc_auc_ovr": 0.9982849499590118,
+        "support": 19117
+      },
+      {
+        "class": "PortScan",
+        "f1": 0.9864311315924219,
+        "false_negative_rate": 0.018718960906659875,
+        "false_negatives": 441,
+        "pr_auc_average_precision": 0.9785799556679932,
+        "precision": 0.9916355681379487,
+        "recall": 0.9812810390933401,
+        "roc_auc_ovr": 0.9939211936338199,
+        "support": 23559
+      },
+      {
+        "class": "Bot",
+        "f1": 0.7424657534246575,
+        "false_negative_rate": 0.07508532423208192,
+        "false_negatives": 22,
+        "pr_auc_average_precision": 0.7339778853968084,
+        "precision": 0.620137299771167,
+        "recall": 0.9249146757679181,
+        "roc_auc_ovr": 0.9964282264760619,
+        "support": 293
+      },
+      {
+        "class": "BruteForce",
+        "f1": 0.9882578480709322,
+        "false_negative_rate": 0.005306319343945972,
+        "false_negatives": 11,
+        "pr_auc_average_precision": 0.9962626843539354,
+        "precision": 0.981904761904762,
+        "recall": 0.994693680656054,
+        "roc_auc_ovr": 0.9994620957200501,
+        "support": 2073
+      },
+      {
+        "class": "WebAttack",
+        "f1": 0.15955473098330242,
+        "false_negative_rate": 0.4740061162079511,
+        "false_negatives": 155,
+        "pr_auc_average_precision": 0.10425944409931251,
+        "precision": 0.09404045926735921,
+        "recall": 0.5259938837920489,
+        "roc_auc_ovr": 0.9839398205123121,
+        "support": 327
+      },
+      {
+        "class": "Infiltration",
+        "f1": 0.4444444444444444,
+        "false_negative_rate": 0.6,
+        "false_negatives": 3,
+        "pr_auc_average_precision": 0.4917772518128412,
+        "precision": 0.5,
+        "recall": 0.4,
+        "roc_auc_ovr": 0.8997349646108135,
+        "support": 5
+      }
+    ],
+    "permutation_importance": {
+      "features": [
+        {
+          "feature": "flow_duration",
+          "max_macro_f1_drop": 0.3547861696568789,
+          "mean_macro_f1_drop": 0.3511789105560263,
+          "min_macro_f1_drop": 0.34664955289461974,
+          "std_macro_f1_drop": 0.0032232255618022073
+        },
+        {
+          "feature": "total_bytes",
+          "max_macro_f1_drop": 0.47429280370935223,
+          "mean_macro_f1_drop": 0.4694453366932903,
+          "min_macro_f1_drop": 0.46273692588667203,
+          "std_macro_f1_drop": 0.004316933967995772
+        },
+        {
+          "feature": "total_packets",
+          "max_macro_f1_drop": 0.32024951205570606,
+          "mean_macro_f1_drop": 0.31858454328054087,
+          "min_macro_f1_drop": 0.3145312111526381,
+          "std_macro_f1_drop": 0.0020911006613231007
+        },
+        {
+          "feature": "avg_packet_size",
+          "max_macro_f1_drop": 0.49675787784650094,
+          "mean_macro_f1_drop": 0.49204708494745814,
+          "min_macro_f1_drop": 0.4859523804655115,
+          "std_macro_f1_drop": 0.0038204829112126774
+        },
+        {
+          "feature": "packet_rate",
+          "max_macro_f1_drop": 0.28116899241048504,
+          "mean_macro_f1_drop": 0.2579977329905814,
+          "min_macro_f1_drop": 0.23746145224656168,
+          "std_macro_f1_drop": 0.014283608586031655
+        }
+      ],
+      "n_repeats": 5,
+      "random_state": 42,
+      "ranking": [
+        "avg_packet_size",
+        "total_bytes",
+        "flow_duration",
+        "total_packets",
+        "packet_rate"
+      ],
+      "scoring": "macro_f1"
+    },
+    "ranking": {
+      "all_classes_have_both_outcomes": true,
+      "per_class": {
+        "Benign": {
+          "baseline_prevalence": 0.804437815360071,
+          "pr_auc_average_precision": 0.9969790608116584,
+          "roc_auc_ovr": 0.989392120689783
+        },
+        "Bot": {
+          "baseline_prevalence": 0.0006914911191771963,
+          "pr_auc_average_precision": 0.7339778853968084,
+          "roc_auc_ovr": 0.9964282264760619
+        },
+        "BruteForce": {
+          "baseline_prevalence": 0.0048923586691274,
+          "pr_auc_average_precision": 0.9962626843539354,
+          "roc_auc_ovr": 0.9994620957200501
+        },
+        "DDoS": {
+          "baseline_prevalence": 0.0451168454788753,
+          "pr_auc_average_precision": 0.9407376152459899,
+          "roc_auc_ovr": 0.9982849499590118
+        },
+        "DoS": {
+          "baseline_prevalence": 0.08847782272338939,
+          "pr_auc_average_precision": 0.9172165573829508,
+          "roc_auc_ovr": 0.9949157480817837
+        },
+        "Infiltration": {
+          "baseline_prevalence": 1.1800189747051132e-05,
+          "pr_auc_average_precision": 0.4917772518128412,
+          "roc_auc_ovr": 0.8997349646108135
+        },
+        "PortScan": {
+          "baseline_prevalence": 0.05560013405015553,
+          "pr_auc_average_precision": 0.9785799556679932,
+          "roc_auc_ovr": 0.9939211936338199
+        },
+        "WebAttack": {
+          "baseline_prevalence": 0.0007717324094571441,
+          "pr_auc_average_precision": 0.10425944409931251,
+          "roc_auc_ovr": 0.9839398205123121
+        }
+      },
+      "pr_auc_macro": 0.7699738068464361,
+      "roc_auc_ovr_macro": 0.9820098899604545,
+      "roc_auc_ovr_weighted": 0.9905827383278788
+    },
+    "rows": 423722,
+    "weakest_attack_classes_by_f1": [
+      {
+        "class": "WebAttack",
+        "f1": 0.15955473098330242,
+        "false_negative_rate": 0.4740061162079511,
+        "false_negatives": 155,
+        "pr_auc_average_precision": 0.10425944409931251,
+        "precision": 0.09404045926735921,
+        "recall": 0.5259938837920489,
+        "roc_auc_ovr": 0.9839398205123121,
+        "support": 327
+      },
+      {
+        "class": "Infiltration",
+        "f1": 0.4444444444444444,
+        "false_negative_rate": 0.6,
+        "false_negatives": 3,
+        "pr_auc_average_precision": 0.4917772518128412,
+        "precision": 0.5,
+        "recall": 0.4,
+        "roc_auc_ovr": 0.8997349646108135,
+        "support": 5
+      },
+      {
+        "class": "Bot",
+        "f1": 0.7424657534246575,
+        "false_negative_rate": 0.07508532423208192,
+        "false_negatives": 22,
+        "pr_auc_average_precision": 0.7339778853968084,
+        "precision": 0.620137299771167,
+        "recall": 0.9249146757679181,
+        "roc_auc_ovr": 0.9964282264760619,
+        "support": 293
+      },
+      {
+        "class": "DoS",
+        "f1": 0.8832747268307649,
+        "false_negative_rate": 0.001680448119498533,
+        "false_negatives": 63,
+        "pr_auc_average_precision": 0.9172165573829508,
+        "precision": 0.7920052480108346,
+        "recall": 0.9983195518805015,
+        "roc_auc_ovr": 0.9949157480817837,
+        "support": 37490
+      },
+      {
+        "class": "DDoS",
+        "f1": 0.9319205168363351,
+        "false_negative_rate": 0.003975519171418109,
+        "false_negatives": 76,
+        "pr_auc_average_precision": 0.9407376152459899,
+        "precision": 0.8755690440060698,
+        "recall": 0.9960244808285819,
+        "roc_auc_ovr": 0.9982849499590118,
+        "support": 19117
+      }
+    ],
+    "weighted_f1": 0.9668433966237718
+  },
+  "reproducibility": {
+    "artifact_sha256": "d2519e0d3c4d0d6044ecf1c51c8f31661f5a39612e77a9cb2d5a3678be18d321",
+    "baseline_report_sha256": "f750da1bf3d9866264a134178e9bcb66202bd6ae70556b49b7c7af8dc68cfb73",
+    "cache_metadata_sha256": "6bd93bb894c16b9ac7d52315c303aee6ffd25bec30851931634c07cc1e1850dc",
+    "cache_version": "cic-baseline-cache-v1",
+    "class_order": [
+      "Benign",
+      "DoS",
+      "DDoS",
+      "PortScan",
+      "Bot",
+      "BruteForce",
+      "WebAttack",
+      "Infiltration"
+    ],
+    "created_at": "2026-11-26T19:39:23.932413+00:00",
+    "feature_order": [
+      "flow_duration",
+      "total_bytes",
+      "total_packets",
+      "avg_packet_size",
+      "packet_rate"
+    ],
+    "model_config": {
+      "class_weight": "balanced",
+      "estimator": "RandomForestClassifier",
+      "n_estimators": 200,
+      "n_jobs": 1,
+      "random_state": 42
+    },
+    "model_name": "RandomForest",
+    "runtime_versions": {
+      "numpy": "2.5.1",
+      "python": "3.14.5",
+      "scikit_learn": "1.9.1"
+    },
+    "seed": 42,
+    "source_file_sha256": [
+      [
+        "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv",
+        "6ff1580f5f81c0ae28a26f7631721018577f5f7c5e0feac28b795fcfe7b411ee"
+      ],
+      [
+        "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv",
+        "ca1824c51bfbb7b3c72290a11be04366ba8815878c6a1cc5c44cb1cee269e99b"
+      ],
+      [
+        "Friday-WorkingHours-Morning.pcap_ISCX.csv",
+        "53a41c24d570ea83b7ac55b2e94df94e7a8216aeb80a2af0246b6bc8bb543000"
+      ],
+      [
+        "Monday-WorkingHours.pcap_ISCX.csv",
+        "852c4beb34eda186f32561fa79df7a0747e92e1a6535b01270820dd9ffe17f34"
+      ],
+      [
+        "Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv",
+        "6bcda3857c2504676034e3ea57762d38393cc734cb377a726bd5cb153961b1b5"
+      ],
+      [
+        "Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv",
+        "d67066211fb1689c78406f1506f4c44704ecb92088353d5c96d96d6474eb819d"
+      ],
+      [
+        "Tuesday-WorkingHours.pcap_ISCX.csv",
+        "52b8692ae8c7d2ed04671fe2b98335693c0a92c7ab157d8c8b534d6523080851"
+      ],
+      [
+        "Wednesday-workingHours.pcap_ISCX.csv",
+        "893c27dc968bf7a8adef1689f90be55ca4a4dc3088fb63d6ff247ac56856df2a"
+      ]
+    ],
+    "split_index_sha256": {
+      "test": "098e032add069348e54ffc948ddb803dfa373e9e8116cb61b8d25c9f935b8d44",
+      "train": "9a1f612bd52f3000f0e351a3f5635dd0964523a0a00f9f2f5086021034c19468",
+      "validation": "661081b7cce139ca5f2a9ec1ce0e147421d47d5445b7cda3ff081811ea0cb143"
+    },
+    "split_proportions": {
+      "test": 0.15,
+      "train": 0.7,
+      "validation": 0.15
+    },
+    "split_seed": 42,
+    "training_rows_recorded_in_artifact": 1980426
+  },
+  "shap": {
+    "reason": "The shap package is not installed; SHAP was not a blocker.",
+    "status": "skipped"
+  },
+  "test_partition_used": false
+}

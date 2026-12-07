@@ -13,6 +13,7 @@ built to make impossible, so every path asserts on :attr:`ClassifiedResult.sourc
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -354,6 +355,17 @@ def test_metadata_rejects_a_feature_order_it_cannot_serve() -> None:
     """
     metadata = _metadata(feature_order=tuple(reversed(feature_names())))
     with pytest.raises(FeatureOrderError):
+        metadata.validate()
+
+
+def test_metadata_rejects_inconsistent_class_mapping() -> None:
+    """An explicit class-to-code map must match the recorded class order."""
+    metadata = replace(
+        _metadata(),
+        class_to_index={AttackType.DOS: 0, AttackType.BENIGN: 1},
+    )
+
+    with pytest.raises(ArtifactContractError):
         metadata.validate()
 
 

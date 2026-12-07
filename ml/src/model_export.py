@@ -24,7 +24,7 @@ from src.inference import (
     ModelArtifactUnavailableError,
 )
 
-ARTIFACT_FORMAT_VERSION: int = 1
+ARTIFACT_FORMAT_VERSION: int = 2
 
 
 def save_artifact(artifact: ModelArtifact, path: Path | None = None) -> Path:

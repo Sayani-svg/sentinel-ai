@@ -13,17 +13,12 @@ one of them does not have to run the others:
 4. :func:`create_prediction` writes the row, and :func:`run_detection` chains the
    four together from a stored upload.
 
-The detector is deterministic and rule based rather than learned. This build has
-no model artifact on disk and no scientific Python stack installed, and a
-classifier that silently degrades to a constant when its weights are missing
-would be worse than one whose rules are readable. Each rule names the features it
-needs and the thresholds it applies, so swapping in a trained model later means
-replacing :func:`detect_attack` and nothing else.
-
-Labels present in the source file are treated as authoritative. A log exported
-from a labelled benchmark states its own ground truth, and a heuristic that
-overrode it would contradict the operator's own data. Heuristics run only when
-the file carries no usable label.
+The rule path is deterministic and names the features and thresholds it uses.
+File-supplied labels are parsed for dataset tooling, but they never take part in
+a prediction: a labelled benchmark must not be able to leak its own answer into
+the verdict. The model path lives in
+:mod:`app.services.model_inference_service` and reads the same canonical feature
+space without consulting labels either.
 """
 
 from __future__ import annotations
@@ -60,14 +55,8 @@ logger = get_logger(__name__)
 #: keeps the stored float readable in a response body.
 CONFIDENCE_PRECISION: int = 4
 
-#: Confidence applied when a file states a label this build recognises. Ground
-#: truth in the export outranks any heuristic, so it scores near certainty.
-LABEL_CONFIDENCE: Final[float] = 0.99
-
-#: Confidence for a label the build does not recognise, and for a file carrying no
-#: usable signal at all. Deliberately low: an honest "I do not know" must never
-#: be mistaken for a finding.
-UNRECOGNISED_LABEL_CONFIDENCE: Final[float] = 0.3
+#: Confidence for a file carrying no readable signal at all. Deliberately low:
+#: an honest "I do not know" must never be mistaken for a finding.
 NO_SIGNAL_CONFIDENCE: Final[float] = 0.3
 
 #: Confidence for a file whose features were all readable but which tripped no
@@ -119,6 +108,10 @@ class EmptyDetectionInputError(PredictionServiceError):
 
 class MalformedDetectionInputError(PredictionServiceError):
     """Raised when a record is not a mapping of column names to values."""
+
+
+class InvalidDetectionFeaturesError(PredictionServiceError):
+    """Raised when a log lacks the measurements the active model requires."""
 
 
 class InvalidAttackTypeError(PredictionServiceError):
@@ -224,6 +217,8 @@ COLUMN_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     DetectionFeature.TOTAL_PACKETS: ("totalpackets", "packets", "packetcount"),
     DetectionFeature.AVG_PACKET_SIZE: (
         "avgpacketsize",
+        "averagepacketsize",
+        "averagepacketlength",
         "avgpacketlen",
         "meanpacketsize",
         "packetsize",
@@ -234,6 +229,7 @@ COLUMN_ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "packetspersecond",
         "flowrate",
         "flowpacketspersecond",
+        "flowpacketss",
     ),
 }
 
@@ -258,6 +254,19 @@ COLUMN_CONTAINMENT_ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "meanpacketsize",
     ),
     DetectionFeature.PACKET_RATE: ("packetspersecond", "flowpacketspersecond"),
+}
+
+DERIVED_SUM_SEPARATOR: Final[str] = " + "
+
+DERIVED_SUM_ALIASES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
+    DetectionFeature.TOTAL_BYTES: (
+        ("totallengthoffwdpackets", "totallengthofbwdpackets"),
+        ("fwdpacketlengthtotal", "bwdpacketlengthtotal"),
+    ),
+    DetectionFeature.TOTAL_PACKETS: (
+        ("totalfwdpackets", "totalbackwardpackets"),
+        ("fwdpackets", "bwdpackets"),
+    ),
 }
 
 #: Normalised label -> attack type. Benchmarks spell the same class several ways,
@@ -448,13 +457,29 @@ class AttackDetection:
         attack_type: The detected class.
         confidence: How strongly it was detected, in ``0.0..1.0``.
         severity: Operational urgency, derived from the class and confidence.
-        matched_rules: Descriptions of the rules that fired, empty when the
-            classification came from a label rather than a heuristic.
+        matched_rules: Descriptions of the rules that fired, empty when no rule
+            applied.
     """
 
     attack_type: AttackType
     confidence: float
     severity: Severity
+    matched_rules: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRunDetails:
+    """Provenance of the classifier that decided a run."""
+
+    prediction_source: str
+    model_status: str
+    model_name: str | None = None
+    model_version: str | None = None
+    model_artifact: str | None = None
+    model_sha256: str | None = None
+    class_probabilities: Mapping[str, float] | None = None
+    confidence_caveat: str | None = None
+    fallback_reason: str | None = None
     matched_rules: tuple[str, ...] = ()
 
 
@@ -467,11 +492,13 @@ class DetectionOutcome:
         records_analysed: Number of records the classification was derived from.
         attack_detection: The classification, retained for logging and callers
             that want the matched rules.
+        model_run: Provenance of the path that produced the classification.
     """
 
     prediction: Prediction
     records_analysed: int
     attack_detection: AttackDetection
+    model_run: ModelRunDetails | None = None
 
 
 def normalize_column_name(name: str) -> str:
@@ -501,12 +528,14 @@ def normalize_label(label: str) -> str:
 def map_columns(column_names: Sequence[str]) -> dict[str, str]:
     """Match source headers against the detector's canonical features.
 
-    Resolution runs in two passes. Exact matches come first, so an unambiguous
+    Resolution runs in three passes. Exact matches come first, so an unambiguous
     header such as ``bytes`` is never left to a longer compound interpretation.
+    Paired source columns are claimed next, so CIC's forward and backward totals
+    become one canonical measurement before either half is read on its own.
     Containment matches follow, ordered longest alias first and then in the
     file's own column order, so the most specific reading of ``Total Length of
     Fwd Packets`` wins over a looser one later in the header row. Each column is
-    claimed by at most one feature and each feature by at most one column.
+    claimed by at most one feature and each feature by at most one source.
 
     Args:
         column_names: Every column present in the file.
@@ -525,6 +554,34 @@ def map_columns(column_names: Sequence[str]) -> dict[str, str]:
             if name not in claimed and normalised[name] in aliases:
                 mapping[feature] = name
                 claimed.add(name)
+                break
+
+    for feature, pairs in DERIVED_SUM_ALIASES.items():
+        if feature in mapping:
+            continue
+        for first_alias, second_alias in pairs:
+            for first_name in column_names:
+                if (
+                    first_name in claimed
+                    or normalised[first_name] != first_alias
+                ):
+                    continue
+                for second_name in column_names:
+                    if (
+                        second_name in claimed
+                        or second_name == first_name
+                        or normalised[second_name] != second_alias
+                    ):
+                        continue
+                    mapping[feature] = (
+                        f"{first_name}{DERIVED_SUM_SEPARATOR}{second_name}"
+                    )
+                    claimed.add(first_name)
+                    claimed.add(second_name)
+                    break
+                if feature in mapping:
+                    break
+            if feature in mapping:
                 break
 
     containment = sorted(
@@ -667,11 +724,18 @@ def build_detection_input(
         features: dict[str, float] = {}
         label: str | None = None
         for feature, column in mapping.items():
-            value = record.get(column)
             if feature == DetectionFeature.LABEL:
-                label = to_label(value)
+                label = to_label(record.get(column))
                 continue
-            number = to_number(value)
+            if DERIVED_SUM_SEPARATOR in column:
+                values = [
+                    to_number(record.get(part))
+                    for part in column.split(DERIVED_SUM_SEPARATOR)
+                ]
+                if all(value is not None for value in values):
+                    features[feature] = sum(value for value in values if value is not None)
+                continue
+            number = to_number(record.get(column))
             if number is not None:
                 features[feature] = number
         prepared.append(DetectionRecord(features=features, label=label))
@@ -877,13 +941,12 @@ DETECTION_RULES: Final[tuple[DetectionRule, ...]] = (
 
 
 def detect_attack(detection_input: DetectionInput) -> AttackDetection:
-    """Classify a prepared log file.
+    """Classify a prepared log file from its measurements alone.
 
-    A label stated by the file wins outright when every labelled record agrees,
-    because the export states its own ground truth. Otherwise the heuristic rules
-    are applied to the aggregate features; when none fire but the features were
-    readable the file is benign, and when no feature was readable at all the
-    answer is :attr:`~AttackType.UNKNOWN` rather than a guess.
+    The heuristic rules are applied to the aggregate features; when none fire but
+    the features were readable the file is benign, and when no feature was
+    readable the answer is :attr:`~AttackType.UNKNOWN` rather than a guess.
+    Labels stored on the records are deliberately ignored.
 
     Args:
         detection_input: The prepared records.
@@ -897,28 +960,11 @@ def detect_attack(detection_input: DetectionInput) -> AttackDetection:
     if detection_input.row_count == 0:
         raise EmptyDetectionInputError("There are no records to classify.")
 
-    labels = detection_input.labels
-    if labels:
-        verdicts = {attack_type_for_label(label) for label in labels}
-        if len(verdicts) == 1:
-            verdict = next(iter(verdicts))
-            confidence = (
-                UNRECOGNISED_LABEL_CONFIDENCE
-                if verdict is AttackType.UNKNOWN
-                else LABEL_CONFIDENCE
-            )
-            return AttackDetection(
-                attack_type=verdict,
-                confidence=confidence,
-                severity=determine_severity(verdict, confidence),
-            )
-
     if not detection_input.has_signal_features:
-        confidence = UNRECOGNISED_LABEL_CONFIDENCE if labels else NO_SIGNAL_CONFIDENCE
         return AttackDetection(
             attack_type=AttackType.UNKNOWN,
-            confidence=confidence,
-            severity=determine_severity(AttackType.UNKNOWN, confidence),
+            confidence=NO_SIGNAL_CONFIDENCE,
+            severity=determine_severity(AttackType.UNKNOWN, NO_SIGNAL_CONFIDENCE),
         )
 
     summary = summarize_features(detection_input)
@@ -1071,22 +1117,29 @@ def run_detection(
         InvalidSeverityError: If the classification carries an undeclared
             severity.
     """
+    from app.services.model_inference_service import ModelFeatureError, classify_file
+
     upload = load_ready_upload(db, upload_id)
     parsed = parse_stored_log(upload, settings)
     detection_input = to_detection_input(parsed)
-    detection = detect_attack(detection_input)
+    try:
+        detection, model_run = classify_file(detection_input, settings)
+    except ModelFeatureError as exc:
+        raise InvalidDetectionFeaturesError(str(exc)) from exc
     prediction = create_prediction(db, upload_id=upload_id, detection=detection)
 
     logger.info(
-        "Analysed upload %d: %d record(s) classified as %s at confidence %.4f.",
+        "Analysed upload %d: %d record(s) classified as %s at confidence %.4f via %s.",
         upload_id,
         detection_input.row_count,
         detection.attack_type.value,
         detection.confidence,
+        model_run.prediction_source,
     )
 
     return DetectionOutcome(
         prediction=prediction,
         records_analysed=detection_input.row_count,
         attack_detection=detection,
+        model_run=model_run,
     )

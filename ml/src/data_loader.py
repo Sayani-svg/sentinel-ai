@@ -24,6 +24,7 @@ evaluation unless explicitly allowed. A benchmark file must be placed in
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -56,6 +57,7 @@ from src.dataset_validation import (
     DatasetCompleteness,
     DatasetStorage,
     LabeledExample,
+    SourceFileIdentity,
     TrainingDataset,
     validate_examples,
 )
@@ -241,6 +243,19 @@ def _reader_settings():
 
     return Settings.model_construct(
         SUPPORTED_UPLOAD_EXTENSIONS=tuple(sorted(SUPPORTED_SUFFIXES))
+    )
+
+
+def _source_identity(path: Path) -> SourceFileIdentity:
+    """Hash one source file without retaining any of its rows in metadata."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return SourceFileIdentity(
+        name=path.name,
+        path=str(path.resolve()),
+        sha256=digest.hexdigest(),
     )
 
 
@@ -486,6 +501,12 @@ def load_dataset_file(
             truncated=completeness.incomplete,
             truncated_paths=completeness.truncated_paths,
         )
+
+    identity = _source_identity(path)
+    loaded = replace(
+        loaded,
+        dataset=replace(loaded.dataset, source_files=(identity,)),
+    )
 
     logger.info(
         "Loaded %s: %d row(s), columns %s.",

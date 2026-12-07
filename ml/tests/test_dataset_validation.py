@@ -23,11 +23,14 @@ from src.dataset_validation import (
     LabeledExample,
     MissingFeatureError,
     NonFiniteFeatureError,
+    SourceFileIdentity,
+    SubsetIndexError,
     TrainingDataset,
     UnknownLabelError,
     dataset_from_records,
     describe_dataset,
     describe_schema,
+    subset_dataset,
     validate_arrays,
     validate_examples,
 )
@@ -348,3 +351,59 @@ def test_cleanup_removes_every_dataset_file(tmp_path: Path) -> None:
 
     assert not any(path.exists() for path in paths)
     assert not list(tmp_path.glob(".*checkpoint*"))
+
+
+def _subset_source_dataset() -> TrainingDataset:
+    """Return a small dataset with distinct rows, labels and source identity."""
+    width = len(feature_names())
+    features = np.array(
+        [[float(index + 1)] * width for index in range(5)], dtype=np.float64
+    )
+    codes = np.array([0, 1, 0, 1, 0], dtype=np.uint8)
+    source_files = (
+        SourceFileIdentity("day.csv", r"C:\data\day.csv", "a" * 64),
+    )
+    return validate_arrays(
+        features,
+        codes,
+        feature_names(),
+        require_class_coverage=False,
+        source_files=source_files,
+    )
+
+
+def test_subset_dataset_preserves_row_and_label_alignment() -> None:
+    """Indices must select features, labels and source vectors together."""
+    dataset = _subset_source_dataset()
+    indices = np.array([4, 1, 3])
+
+    subset = subset_dataset(dataset, indices)
+
+    np.testing.assert_array_equal(subset.feature_matrix, dataset.feature_matrix[indices])
+    np.testing.assert_array_equal(subset.label_codes, dataset.label_codes[indices])
+    np.testing.assert_array_equal(subset.source_vectors, dataset.source_vectors[indices])
+    assert subset.feature_order == dataset.feature_order
+    assert subset.completeness is dataset.completeness
+    assert subset.source_files == dataset.source_files
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [
+        np.array([-1]),
+        np.array([5]),
+        np.array([1, 1]),
+        np.array([[0, 1]]),
+        np.array([1.0]),
+    ],
+)
+def test_subset_dataset_rejects_invalid_indices(indices: np.ndarray) -> None:
+    """Out-of-range, repeated, non-integer and non-vector indices are refused."""
+    with pytest.raises(SubsetIndexError):
+        subset_dataset(_subset_source_dataset(), indices)
+
+
+def test_subset_dataset_rejects_empty_selection() -> None:
+    """An empty subset cannot be validated or trained on."""
+    with pytest.raises(EmptyDatasetError):
+        subset_dataset(_subset_source_dataset(), np.array([], dtype=np.int64))

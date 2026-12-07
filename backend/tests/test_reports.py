@@ -494,6 +494,8 @@ def test_audit_actions_are_dotted_and_stable() -> None:
         "report.generated",
         "report.retrieved",
         "report.downloaded",
+        "admin.bootstrapped",
+        "user.role_changed",
     }
 
 

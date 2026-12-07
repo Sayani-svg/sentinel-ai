@@ -14,6 +14,7 @@ half-compatible file from producing a trained model.
 
 from __future__ import annotations
 
+import hashlib
 import io
 from pathlib import Path
 
@@ -265,6 +266,46 @@ def test_load_dataset_combines_files(tmp_path: Path) -> None:
 
     assert len(loaded.dataset) == 4
     assert loaded.dataset.class_counts == {"Benign": 2, "DoS": 2}
+
+
+def test_load_records_source_identity_and_sha256(tmp_path: Path) -> None:
+    """A loaded dataset carries file identity without retaining row copies."""
+    path = _write_csv(
+        tmp_path / "day.csv",
+        ["BENIGN,10,1000,5,200,1", "DoS,20,2000,10,200,2"],
+    )
+
+    loaded = load_dataset_file(path)
+
+    assert len(loaded.dataset.source_files) == 1
+    identity = loaded.dataset.source_files[0]
+    assert identity.name == path.name
+    assert identity.path == str(path.resolve())
+    assert identity.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_load_dataset_keeps_source_file_order(tmp_path: Path) -> None:
+    """Combined datasets preserve the order in which files contributed rows."""
+    paths = _paths(tmp_path)
+    first_path = _write_csv(
+        paths.dataset_dir / "day1.csv",
+        ["BENIGN,10,1000,5,200,1", "DoS,20,2000,10,200,2"],
+    )
+    second_path = _write_csv(
+        paths.dataset_dir / "day2.csv",
+        ["BENIGN,30,3000,15,200,3", "DoS,40,4000,20,200,4"],
+    )
+
+    loaded = load_dataset(paths)
+
+    assert [item.name for item in loaded.dataset.source_files] == [
+        first_path.name,
+        second_path.name,
+    ]
+    assert [item.sha256 for item in loaded.dataset.source_files] == [
+        hashlib.sha256(first_path.read_bytes()).hexdigest(),
+        hashlib.sha256(second_path.read_bytes()).hexdigest(),
+    ]
 
 
 def test_load_dataset_names_the_directory_it_searched(tmp_path: Path) -> None:

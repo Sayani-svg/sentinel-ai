@@ -81,6 +81,9 @@ CIC_LABEL_TO_TRAINABLE: Final[dict[str, AttackType]] = {
     "xss": AttackType.WEB_ATTACK,
     "sql injection": AttackType.WEB_ATTACK,
     "web attack sql injection": AttackType.WEB_ATTACK,
+    "web attack \ufffd brute force": AttackType.WEB_ATTACK,
+    "web attack \ufffd xss": AttackType.WEB_ATTACK,
+    "web attack \ufffd sql injection": AttackType.WEB_ATTACK,
     "infiltration": AttackType.INFILTRATION,
 }
 
@@ -298,6 +301,7 @@ class _ArrayAccumulator:
         self._rows = 0
         self._feature_chunks: list[np.ndarray] = []
         self._code_chunks: list[np.ndarray] = []
+        self._source_chunks: list[np.ndarray] = []
         self._feature_path: Path | None = None
         self._code_path: Path | None = None
         self._feature_temp_path: Path | None = None
@@ -322,7 +326,12 @@ class _ArrayAccumulator:
                 self.abort()
                 raise
 
-    def append(self, features: np.ndarray, codes: np.ndarray) -> None:
+    def append(
+        self,
+        features: np.ndarray,
+        codes: np.ndarray,
+        source_vectors: np.ndarray,
+    ) -> None:
         """Append one chunk of already-converted rows."""
         if not features.shape[0]:
             return
@@ -334,9 +343,10 @@ class _ArrayAccumulator:
         else:
             self._feature_chunks.append(features)
             self._code_chunks.append(codes)
+        self._source_chunks.append(source_vectors)
         self._rows += int(features.shape[0])
 
-    def finish(self) -> tuple[np.ndarray, np.ndarray, tuple[Path, ...]]:
+    def finish(self) -> tuple[np.ndarray, np.ndarray, tuple[Path, ...], np.ndarray]:
         """Return the accumulated arrays, publishing disk files atomically."""
         if self._storage is DatasetStorage.DISK:
             try:
@@ -351,6 +361,7 @@ class _ArrayAccumulator:
                         np.empty((0, self._width), dtype=np.float32),
                         np.empty(0, dtype=np.uint8),
                         (),
+                        np.empty((0, self._width), dtype=np.float64),
                     )
                 assert self._feature_path is not None
                 assert self._code_path is not None
@@ -372,17 +383,20 @@ class _ArrayAccumulator:
                     mode="r",
                     shape=(self._rows,),
                 )
-                return features, codes, self._final_paths
+                source_vectors = np.concatenate(self._source_chunks)
+                return features, codes, self._final_paths, source_vectors
             except BaseException:
                 self.abort()
                 raise
         if self._feature_chunks:
             features = np.concatenate(self._feature_chunks)
             codes = np.concatenate(self._code_chunks)
+            source_vectors = np.concatenate(self._source_chunks)
         else:
             features = np.empty((0, self._width), dtype=np.float32)
             codes = np.empty(0, dtype=np.uint8)
-        return features, codes, ()
+            source_vectors = np.empty((0, self._width), dtype=np.float64)
+        return features, codes, (), source_vectors
 
     def abort(self) -> None:
         """Close open writers and remove every file this accumulator created."""
@@ -400,6 +414,7 @@ class _ArrayAccumulator:
         self._feature_temp_path = None
         self._code_temp_path = None
         self._final_paths = None
+        self._source_chunks.clear()
         self._finalized = False
 
     @property
@@ -869,15 +884,27 @@ def convert_cic_rows(rows: Sequence[Mapping[str, object]]) -> CicConversionResul
 
 
 def _validate_cic_header(header: list[str]) -> tuple[str, ...]:
-    """Validate a CIC CSV header without using the capped backend parser."""
+    """Validate header names and disambiguate repeated CIC column names.
+
+    The official CIC-IDS2017 captures repeat ``Fwd Header Length``. The repeated
+    column is not one of the five derived source measurements, but a plain
+    header-to-value mapping would silently discard the first occurrence. Naming
+    later occurrences ``Name#2``, ``Name#3`` and so on keeps every cell addressable
+    while preserving the original first occurrence for the reader's column lookup.
+    """
     names: list[str] = []
     seen: set[str] = set()
+    occurrences: Counter[str] = Counter()
     for index, raw_name in enumerate(header):
-        name = raw_name.strip()
-        if not name:
+        base = raw_name.strip()
+        if not base:
             raise CicCsvError(f"Column {index + 1} of the header row has no name.")
-        if name in seen:
-            raise CicCsvError(f"Column name {name!r} appears more than once.")
+        occurrence = occurrences[base] + 1
+        name = base if occurrence == 1 else f"{base}#{occurrence}"
+        while name in seen:
+            occurrence += 1
+            name = f"{base}#{occurrence}"
+        occurrences[base] = occurrence
         seen.add(name)
         names.append(name)
     return tuple(names)
@@ -1002,6 +1029,7 @@ def load_cic_csv_file(
                     for name in header
                 )
             usable_features = np.empty((len(chunk), width), dtype=np.float32)
+            usable_source = np.empty((len(chunk), width), dtype=np.float64)
             usable_codes = np.empty(len(chunk), dtype=np.uint8)
             usable = 0
             for row_index, row in enumerate(chunk, start=rows_seen):
@@ -1012,9 +1040,14 @@ def load_cic_csv_file(
                     record_exclusion(exc)
                     continue
                 usable_features[usable] = features
+                usable_source[usable] = features
                 usable_codes[usable] = label_to_index(label)
                 usable += 1
-            accumulator.append(usable_features[:usable], usable_codes[:usable])
+            accumulator.append(
+                usable_features[:usable],
+                usable_codes[:usable],
+                usable_source[:usable],
+            )
 
         if rows_seen == 0:
             raise CicCsvError(f"{path.name} contains a header row but no data rows.")
@@ -1028,7 +1061,7 @@ def load_cic_csv_file(
                 f"{counts_text or 'none recorded'}"
             )
 
-        features, codes, storage_paths = accumulator.finish()
+        features, codes, storage_paths, source_vectors = accumulator.finish()
         open_arrays.extend((features, codes))
         dataset = validate_arrays(
             features,
@@ -1036,6 +1069,7 @@ def load_cic_csv_file(
             CIC_EXPECTED_FEATURES,
             require_class_coverage=False,
             copy_arrays=False,
+            source_vectors=source_vectors,
         )
         cleanup_paths = tuple(
             dict.fromkeys(

@@ -20,3 +20,8 @@ class AuditLog(Base):
     action_performed: Mapped[str]
     timestamp: Mapped[datetime]
     ip_address: Mapped[str]
+    target_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), default=None
+    )
+    previous_role: Mapped[str | None] = mapped_column(default=None)
+    new_role: Mapped[str | None] = mapped_column(default=None)

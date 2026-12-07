@@ -817,6 +817,9 @@ def record_audit_action(
     ip_address: str,
     settings: Settings,
     commit: bool = True,
+    target_user_id: int | None = None,
+    previous_role: str | None = None,
+    new_role: str | None = None,
 ) -> AuditLog | None:
     """Record one security-relevant action in the audit trail.
 
@@ -844,6 +847,10 @@ def record_audit_action(
         commit: Whether to commit and refresh here. When ``False`` the row is
             only staged on the session and the caller owns the transaction, so
             the entry is returned without a database-assigned id.
+        target_user_id: Account affected by the action, when it is not the actor.
+            Used by account administration so a role change names both parties.
+        previous_role: Role the target held before the action, when applicable.
+        new_role: Role the target was granted by the action, when applicable.
 
     Returns:
         AuditLog | None: The persisted entry, or ``None`` when auditing is
@@ -874,6 +881,9 @@ def record_audit_action(
         action_performed=AuditAction(action).value,
         timestamp=utcnow(),
         ip_address=ip_address,
+        target_user_id=target_user_id,
+        previous_role=previous_role,
+        new_role=new_role,
     )
     db.add(entry)
 

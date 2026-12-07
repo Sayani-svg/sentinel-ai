@@ -28,10 +28,12 @@ from app.schemas.prediction import (
     PredictionRunResponse,
 )
 from app.services.log_parser import LogParsingError
+from app.services.model_inference_service import ModelUnavailableError
 from app.services.prediction_service import (
     DetectionOutcome,
     EmptyDetectionInputError,
     InvalidConfidenceError,
+    InvalidDetectionFeaturesError,
     InvalidSeverityError,
     StoredLogUnavailableError,
     UnknownUploadError,
@@ -63,7 +65,10 @@ _ERROR_RESPONSES: dict[int | str, dict[str, str]] = {
         "description": "The stored file's type is no longer an accepted log type."
     },
     status.HTTP_422_UNPROCESSABLE_ENTITY: {
-        "description": "The stored file holds no classifiable records."
+        "description": "The stored file holds no classifiable records or lacks model features."
+    },
+    status.HTTP_503_SERVICE_UNAVAILABLE: {
+        "description": "The active model artifact is required but unavailable."
     },
 }
 
@@ -97,8 +102,9 @@ def create_prediction_for_upload(
         HTTPException: 404 when no ingested log has that id, 409 when the upload
             was rejected or is still processing, 410 when the stored file is
             gone, 415 when its type is no longer accepted, 422 when it holds no
-            classifiable records, and 500 when the classification cannot be
-            stored.
+            classifiable records or lacks model features, 503 when the active
+            model is required but unavailable, and 500 when the classification
+            cannot be stored.
     """
     try:
         outcome = run_detection(db, upload_id=payload.upload_id, settings=settings)
@@ -129,9 +135,15 @@ def create_prediction_for_upload(
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
         ) from exc
-    except (EmptyDetectionInputError, LogParsingError) as exc:
+    except (EmptyDetectionInputError, InvalidDetectionFeaturesError, LogParsingError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except ModelUnavailableError as exc:
+        logger.error("The active model is unavailable for upload %d: %s", payload.upload_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The active ML model is unavailable and rules fallback is disabled.",
         ) from exc
     except (InvalidSeverityError, InvalidConfidenceError) as exc:
         # The detector supplies both, so reaching here means the stored value set
@@ -162,7 +174,18 @@ def _to_response(outcome: DetectionOutcome) -> PredictionRunResponse:
         PredictionRunResponse: The API representation of the stored prediction.
     """
     stored = PredictionRead.model_validate(outcome.prediction)
+    details = outcome.model_run
     return PredictionRunResponse(
         **stored.model_dump(),
         records_analysed=outcome.records_analysed,
+        prediction_source="rules_fallback" if details is None else details.prediction_source,
+        model_status="unavailable" if details is None else details.model_status,
+        model_name=None if details is None else details.model_name,
+        model_version=None if details is None else details.model_version,
+        model_artifact=None if details is None else details.model_artifact,
+        model_sha256=None if details is None else details.model_sha256,
+        class_probabilities=None if details is None else details.class_probabilities,
+        confidence_caveat=None if details is None else details.confidence_caveat,
+        fallback_reason=None if details is None else details.fallback_reason,
+        matched_rules=() if details is None else details.matched_rules,
     )

@@ -17,7 +17,10 @@ jobs:
     name: Backend tests (SQLite)
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: sqlite:///./test.db
+      # Settings only accepts PostgreSQL-compatible URLs. The suite never opens
+      # this database: every test overrides get_db with a private in-memory
+      # SQLite engine, so this value only has to satisfy settings validation.
+      DATABASE_URL: postgresql+psycopg2://sentinel:sentinel@localhost:5432/sentinel_test
       ENVIRONMENT: testing
       SECRET_KEY: ci-sqlite-secret-key-for-tests-only
       SENTINEL_RUN_POSTGRES_TESTS: "0"

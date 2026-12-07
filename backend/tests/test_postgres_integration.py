@@ -14,7 +14,9 @@ rows they write.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
@@ -47,9 +49,15 @@ from app.models import (
     UploadedLog,
     User,
 )
-from app.schemas.audit import VALID_AUDIT_ACTION_VALUES
+from app.schemas.audit import AuditAction
 from app.schemas.prediction import AttackType
 from app.schemas.user import UserRole
+from app.services.admin_service import (
+    AdminAlreadyExistsError,
+    LastAdminError,
+    bootstrap_admin,
+    change_user_role,
+)
 
 PG_URL_ENV: Final[str] = "SENTINEL_TEST_DATABASE_URL"
 PG_OPT_IN_ENV: Final[str] = "SENTINEL_RUN_POSTGRES_TESTS"
@@ -74,6 +82,7 @@ _EXPECTED_FOREIGN_KEYS: Final[frozenset[tuple[str, tuple[str, ...], str, tuple[s
         ("predictions", ("upload_id",), "uploaded_logs", ("id",)),
         ("reports", ("prediction_id",), "predictions", ("id",)),
         ("audit_logs", ("user_id",), "users", ("id",)),
+        ("audit_logs", ("target_user_id",), "users", ("id",)),
     }
 )
 _CLEANUP_ORDER: Final[tuple[type, ...]] = (
@@ -615,6 +624,116 @@ def test_fk_chain_joins_across_all_related_tables(
     assert audit_email == (email, "report.generated")
 
 
+def test_concurrent_bootstrap_creates_exactly_one_admin(
+    postgres_engine: Engine,
+    postgres_session: Session,
+    settings: Settings,
+) -> None:
+    """The advisory lock stops two bootstraps from both minting an Admin."""
+    barrier = threading.Barrier(2)
+    emails = [_unique_email("bootstrap-a"), _unique_email("bootstrap-b")]
+
+    def attempt(email: str) -> tuple[str, int | None]:
+        with Session(bind=postgres_engine, expire_on_commit=False) as db:
+            barrier.wait(timeout=10)
+            try:
+                account = bootstrap_admin(
+                    db,
+                    name="Concurrent Bootstrap",
+                    email=email,
+                    password="CivicLedger-42!",
+                    settings=settings,
+                )
+            except AdminAlreadyExistsError:
+                return "refused", None
+            return "created", int(account.id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            future.result(timeout=30)
+            for future in [pool.submit(attempt, email) for email in emails]
+        ]
+
+    assert sorted(result[0] for result in results) == ["created", "refused"]
+    postgres_session.expire_all()
+    admins = list(
+        postgres_session.scalars(
+            select(User).where(User.role == UserRole.ADMIN.value)
+        )
+    )
+    assert len(admins) == 1
+    entries = list(
+        postgres_session.scalars(
+            select(AuditLog).where(
+                AuditLog.action_performed == AuditAction.ADMIN_BOOTSTRAPPED.value
+            )
+        )
+    )
+    assert len(entries) == 1
+
+
+def test_concurrent_admin_demotions_cannot_remove_last_admin(
+    postgres_engine: Engine,
+    postgres_session: Session,
+    settings: Settings,
+) -> None:
+    """Two concurrent demotions leave one Admin and one audit entry."""
+    first = _make_user(_unique_email("admin-a"), role=UserRole.ADMIN)
+    second = _make_user(_unique_email("admin-b"), role=UserRole.ADMIN)
+    postgres_session.add_all((first, second))
+    postgres_session.commit()
+    first_id, second_id = int(first.id), int(second.id)
+
+    barrier = threading.Barrier(2)
+
+    def demote(actor_id: int, target_id: int) -> str:
+        with Session(bind=postgres_engine, expire_on_commit=False) as db:
+            actor = db.get(User, actor_id)
+            assert actor is not None
+            assert actor.role == UserRole.ADMIN.value
+            barrier.wait(timeout=10)
+            try:
+                change_user_role(
+                    db,
+                    target_user_id=target_id,
+                    new_role=UserRole.VIEWER.value,
+                    actor=actor,
+                    ip_address="pg-concurrency",
+                    settings=settings,
+                )
+            except LastAdminError:
+                return "refused"
+            return "changed"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            future.result(timeout=30)
+            for future in [
+                pool.submit(demote, first_id, second_id),
+                pool.submit(demote, second_id, first_id),
+            ]
+        ]
+
+    assert sorted(results) == ["changed", "refused"]
+    postgres_session.expire_all()
+    admins = list(
+        postgres_session.scalars(
+            select(User).where(User.role == UserRole.ADMIN.value)
+        )
+    )
+    assert len(admins) == 1
+    entries = list(
+        postgres_session.scalars(
+            select(AuditLog).where(
+                AuditLog.action_performed == AuditAction.USER_ROLE_CHANGED.value
+            )
+        )
+    )
+    assert len(entries) == 1
+    assert entries[0].previous_role == UserRole.ADMIN.value
+    assert entries[0].new_role == UserRole.VIEWER.value
+
+
 def test_core_api_flow_against_postgresql(
     postgres_client: TestClient,
     postgres_session: Session,
@@ -740,7 +859,11 @@ def test_core_api_flow_against_postgresql(
     )
     assert analyst_actions == ["report.generated"]
     assert viewer_actions == ["report.downloaded", "report.retrieved"]
-    assert set(analyst_actions + viewer_actions) == VALID_AUDIT_ACTION_VALUES
+    assert set(analyst_actions + viewer_actions) == {
+        AuditAction.REPORT_GENERATED.value,
+        AuditAction.REPORT_RETRIEVED.value,
+        AuditAction.REPORT_DOWNLOADED.value,
+    }
 
     joined = postgres_session.execute(
         select(UploadedLog.filename, Prediction.attack_type, Report.id)

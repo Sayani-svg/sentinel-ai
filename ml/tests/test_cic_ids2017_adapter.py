@@ -21,6 +21,7 @@ from src.cic_ids2017_adapter import (
     CicRowExcludedError,
     assert_cic_contract,
     cic_row_to_example,
+    iter_cic_csv_chunks,
     normalize_cic_label_to_trainable,
 )
 from src.config import DEFAULT_MODEL, MLPaths
@@ -194,6 +195,52 @@ def test_label_normalization_handles_spelling_variants(
 ) -> None:
     """Casing, whitespace, hyphens, dashes and underscores must not change class."""
     assert normalize_cic_label_to_trainable(label) is expected
+
+
+def test_exact_replacement_character_web_attack_aliases_are_registered() -> None:
+    """The three observed U+FFFD label variants must map to WebAttack."""
+    aliases = (
+        "web attack \ufffd brute force",
+        "web attack \ufffd xss",
+        "web attack \ufffd sql injection",
+    )
+    for label in aliases:
+        assert CIC_LABEL_TO_TRAINABLE[label] is AttackType.WEB_ATTACK
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("web attack \ufffd brute force", AttackType.WEB_ATTACK),
+        ("web attack \ufffd xss", AttackType.WEB_ATTACK),
+        ("web attack \ufffd sql injection", AttackType.WEB_ATTACK),
+        ("  WEB ATTACK \ufffd BRUTE FORCE  ", AttackType.WEB_ATTACK),
+        ("\tWeb Attack \ufffd XSS\n", AttackType.WEB_ATTACK),
+        (" Web Attack \ufffd Sql Injection ", AttackType.WEB_ATTACK),
+    ],
+)
+def test_replacement_character_web_attack_aliases_are_resolved(
+    label: object, expected: AttackType
+) -> None:
+    """Exact aliases survive existing case and whitespace normalization."""
+    assert normalize_cic_label_to_trainable(label) is expected
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "other \ufffd attack",
+        "web attack \ufffd novel",
+        "web attack \ufffd brute force extra",
+    ],
+)
+def test_unobserved_replacement_character_labels_stay_unknown(label: str) -> None:
+    """A generic U+FFFD rule must not silently accept unobserved labels."""
+    from src.cic_ids2017_adapter import resolve_cic_label
+
+    resolution = resolve_cic_label(label)
+    assert resolution.attack_type is None
+    assert resolution.code is CicExclusionReason.UNKNOWN_LABEL
 
 
 @pytest.mark.parametrize("label", ["Heartbleed", "  HEARTBLEED ", "heart-bleed"])
@@ -443,6 +490,26 @@ def test_large_cic_csv_beyond_backend_cap_loads_every_row(
     assert loaded.rows_seen == len(loaded.dataset) + sum(loaded.exclusion_counts.values())
     assert loaded.dataset.completeness.complete is True
     assert loaded.truncated_paths == ()
+
+
+def test_official_duplicate_header_names_are_disambiguated(tmp_path: Path) -> None:
+    """The official repeated Fwd Header Length column must not stop ingestion."""
+    header = (*CIC_HEADER, "Fwd Header Length", "Fwd Header Length")
+    path = tmp_path / "duplicate_columns.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        for label in ALL_CIC_LABELS:
+            row = _cic_row(label)
+            writer.writerow([row[name] if name in row else 7 for name in header])
+
+    parsed_header, _ = next(iter_cic_csv_chunks(path, chunk_size=2))
+    loaded = load_dataset_file(path, dataset_format=DatasetFormat.CIC_IDS2017)
+
+    assert parsed_header[-2:] == ("Fwd Header Length", "Fwd Header Length#2")
+    assert len(loaded.dataset) == len(ALL_CIC_LABELS)
+    assert loaded.rows_seen == len(ALL_CIC_LABELS)
+    assert loaded.exclusion_counts == {}
 
 
 def test_aggregated_exclusion_counts_keep_row_level_reasons(tmp_path: Path) -> None:

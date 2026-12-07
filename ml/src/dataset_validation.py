@@ -15,6 +15,12 @@ million Python objects would outweigh the training matrix several times over.
 The feature ordering is stated once for the whole dataset, because a vector is
 positional and a per-row ordering could disagree with itself unnoticed.
 
+The ``float32`` matrix is the training representation, not necessarily the
+exact vector a source row carried. Rows are therefore also kept, when available,
+as unrounded ``float64`` source vectors. Leakage-aware splitting groups by those
+vectors; collapsing them to ``float32`` first would merge distinct CIC flows that
+happen to round to the same stored value.
+
 The validation is strict about three things that quietly ruin a classifier:
 
 * **Completeness.** Every example carries every declared feature. See
@@ -122,6 +128,25 @@ class InsufficientClassCoverageError(DatasetValidationError):
 
 class IncompleteDatasetError(DatasetValidationError):
     """Raised when a dataset is a partial view of its source rows."""
+
+
+class SubsetIndexError(DatasetValidationError):
+    """Raised when row indices cannot safely select dataset rows."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourceFileIdentity:
+    """Identity metadata for one file that contributed rows to a dataset.
+
+    Attributes:
+        name: File name as seen by the loader.
+        path: Resolved path used for the load.
+        sha256: SHA-256 hex digest of the source file bytes.
+    """
+
+    name: str
+    path: str
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,17 +316,26 @@ class TrainingDataset:
         storage_paths: Files backing a memory-mapped dataset, if any.
         cleanup_paths: Every generated file owned by this dataset, including
             side files that are not array backing files.
+        source_files: Identity of each source file, in the order its rows were
+            appended. Holds names, paths and hashes, never row copies.
+        _source_vectors: Unrounded source vectors when the loader supplied them,
+            otherwise ``None`` to use the float32 training matrix.
+
+    The source vectors are deliberately not part of equality: they are audit
+    metadata for grouping, not a second definition of the training rows.
     """
 
     _features: np.ndarray
     _codes: np.ndarray
     feature_order: tuple[str, ...]
+    _source_vectors: np.ndarray | None = None
     completeness: DatasetCompleteness = field(default_factory=DatasetCompleteness)
     _labels: tuple[AttackType, ...] = ()
     _counts: Mapping[AttackType, int] = field(default_factory=dict)
     storage: DatasetStorage = DatasetStorage.MEMORY
     storage_paths: tuple[Path, ...] = ()
     cleanup_paths: tuple[Path, ...] = ()
+    source_files: tuple[SourceFileIdentity, ...] = ()
 
     def __len__(self) -> int:
         return int(self._features.shape[0])
@@ -315,6 +349,20 @@ class TrainingDataset:
     def feature_matrix(self) -> np.ndarray:
         """Return the validated ``float32`` matrix, in feature-order columns."""
         return self._features
+
+    @property
+    def has_exact_source_vectors(self) -> bool:
+        """Return whether unrounded source vectors were retained."""
+        return self._source_vectors is not None
+
+    @property
+    def source_vectors(self) -> np.ndarray:
+        """Return the exact vectors used for group identity.
+
+        Falls back to the float32 training matrix when the source loader did not
+        supply unrounded vectors.
+        """
+        return self._features if self._source_vectors is None else self._source_vectors
 
     @property
     def label_codes(self) -> np.ndarray:
@@ -365,12 +413,14 @@ class TrainingDataset:
                 _features=features,
                 _codes=codes,
                 feature_order=self.feature_order,
+                _source_vectors=self._source_vectors,
                 completeness=self.completeness,
                 _labels=self._labels,
                 _counts=self._counts,
                 storage=DatasetStorage.DISK,
                 storage_paths=(feature_path, code_path),
                 cleanup_paths=(feature_path, code_path),
+                source_files=self.source_files,
             )
         except BaseException:
             if "features" in locals():
@@ -418,7 +468,16 @@ class TrainingDataset:
         inherited = tuple(
             dict.fromkeys(path for item in items for path in item.cleanup_paths)
         )
+        source_files = tuple(
+            identity for item in items for identity in item.source_files
+        )
         mode = DatasetStorage.parse(storage)
+        source_vectors: np.ndarray | None = None
+        if all(item.has_exact_source_vectors for item in items):
+            source_vectors = np.concatenate(
+                [item.source_vectors for item in items], axis=0
+            )
+            source_vectors.flags.writeable = False
 
         temporary_paths: list[Path] = []
         final_paths: list[Path] = []
@@ -481,12 +540,14 @@ class TrainingDataset:
                 _features=features,
                 _codes=codes,
                 feature_order=expected,
+                _source_vectors=source_vectors,
                 completeness=merged,
                 _labels=labels,
                 _counts=counts,
                 storage=mode,
                 storage_paths=storage_paths,
                 cleanup_paths=cleanup_paths,
+                source_files=source_files,
             )
         except BaseException:
             for array in open_arrays:
@@ -533,7 +594,7 @@ def validate_examples(
 
     order = tuple(feature_order)
     width = len(order)
-    features = np.empty((len(examples), width), dtype=np.float32)
+    features = np.empty((len(examples), width), dtype=np.float64)
     codes = np.empty(len(examples), dtype=np.uint8)
 
     for index, example in enumerate(examples):
@@ -575,6 +636,8 @@ def validate_arrays(
     completeness: DatasetCompleteness | None = None,
     require_class_coverage: bool = True,
     copy_arrays: bool = True,
+    source_vectors: np.ndarray | None = None,
+    source_files: tuple[SourceFileIdentity, ...] = (),
 ) -> TrainingDataset:
     """Validate compact feature and label-code arrays.
 
@@ -586,6 +649,9 @@ def validate_arrays(
         require_class_coverage: Whether at least two classes must be present.
         copy_arrays: Whether to copy caller-owned arrays before retaining them.
             Internal streaming readers pass ``False`` for arrays they created.
+        source_vectors: Unrounded vectors to retain alongside the float32 matrix.
+            Used by leakage-aware grouping, never by model training.
+        source_files: Identity of each source file, in row-contribution order.
 
     Returns:
         TrainingDataset: A validated, compact dataset.
@@ -645,6 +711,28 @@ def validate_arrays(
             row, position, order[position], float(matrix32[row, position])
         )
 
+    exact_source: np.ndarray | None = None
+    if source_vectors is not None:
+        source = np.asarray(source_vectors)
+        if source.ndim != 2 or source.shape != matrix.shape:
+            raise MissingFeatureError(
+                f"Source vectors have shape {source.shape}; expected {matrix.shape}."
+            )
+        try:
+            exact_source = np.array(source, dtype=np.float64, copy=True)
+        except (TypeError, ValueError) as exc:
+            raise MissingFeatureError("Source vectors must be numeric.") from exc
+    elif matrix.dtype != np.float32:
+        exact_source = np.array(matrix, dtype=np.float64, copy=True)
+    if exact_source is not None:
+        exact_source.flags.writeable = False
+        source_non_finite = ~np.isfinite(exact_source)
+        if source_non_finite.any():
+            row, position = (int(part) for part in np.argwhere(source_non_finite)[0])
+            raise NonFiniteFeatureError(
+                row, position, order[position], float(exact_source[row, position])
+            )
+
     present_codes, first_positions = np.unique(codes8, return_index=True)
     present_codes = tuple(
         int(code) for code in present_codes[np.argsort(first_positions)]
@@ -663,9 +751,59 @@ def validate_arrays(
         _features=matrix32,
         _codes=codes8,
         feature_order=order,
+        _source_vectors=exact_source,
         completeness=completeness or DatasetCompleteness(),
         _labels=labels,
         _counts=counts,
+        source_files=source_files,
+    )
+
+
+def subset_dataset(
+    dataset: TrainingDataset, indices: Sequence[int] | np.ndarray
+) -> TrainingDataset:
+    """Select rows by positional index without separating their aligned arrays.
+
+    Args:
+        dataset: The validated dataset to select from.
+        indices: Row positions to retain, in the requested order.
+
+    Returns:
+        TrainingDataset: A validated dataset containing the selected rows.
+
+    Raises:
+        SubsetIndexError: If indices are invalid, duplicated or out of range.
+        EmptyDatasetError: If no rows were selected.
+    """
+    selected = np.asarray(indices)
+    if selected.ndim != 1:
+        raise SubsetIndexError("Subset indices must be one-dimensional.")
+    if selected.dtype == np.bool_ or not np.issubdtype(selected.dtype, np.integer):
+        raise SubsetIndexError("Subset indices must be integers.")
+    if selected.size == 0:
+        raise EmptyDatasetError("A subset must select at least one row.")
+    if np.any(selected < 0) or np.any(selected >= len(dataset)):
+        raise SubsetIndexError(
+            f"Subset indices must be in 0..{len(dataset) - 1}; got "
+            f"{int(selected.min())}..{int(selected.max())}."
+        )
+    if np.unique(selected).size != selected.size:
+        raise SubsetIndexError("Subset indices must not repeat a source row.")
+    positions = selected.astype(np.int64, copy=False)
+    source_vectors = (
+        np.asarray(dataset.source_vectors)[positions]
+        if dataset.has_exact_source_vectors
+        else None
+    )
+    return validate_arrays(
+        dataset.feature_matrix[positions],
+        dataset.label_codes[positions],
+        dataset.feature_order,
+        completeness=dataset.completeness,
+        require_class_coverage=False,
+        copy_arrays=False,
+        source_vectors=source_vectors,
+        source_files=dataset.source_files,
     )
 
 

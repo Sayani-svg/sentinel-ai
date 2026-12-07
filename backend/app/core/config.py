@@ -187,6 +187,18 @@ class Settings(BaseSettings):
         default=_PROJECT_PATHS["MODEL_DIR"] / "best_model.pkl",
         description="Filesystem path to the serialized ML model artifact.",
     )
+    ACTIVE_MODEL_PATH: Path = Field(
+        default=_PROJECT_PATHS["MODEL_DIR"] / "rf_baseline.pkl",
+        description="Validated artifact served by the prediction endpoint.",
+    )
+    ACTIVE_MODEL_SHA256: str | None = Field(
+        default="d2519e0d3c4d0d6044ecf1c51c8f31661f5a39612e77a9cb2d5a3678be18d321",
+        description="Expected SHA-256 digest of the active ML artifact.",
+    )
+    ALLOW_RULES_FALLBACK: bool = Field(
+        default=True,
+        description="Allow explicit rule-based predictions when the active model is unavailable.",
+    )
     RANDOM_STATE: int = Field(
         default=42,
         ge=0,
@@ -445,10 +457,10 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must include host and database information.")
         return database_url.strip()
 
-    @field_validator("MODEL_PATH", mode="before")
+    @field_validator("MODEL_PATH", "ACTIVE_MODEL_PATH", mode="before")
     @classmethod
     def parse_model_path(cls, value: Any) -> Path:
-        """Normalize the model path from string or Path input.
+        """Normalize a model path from string or Path input.
 
         Args:
             value: Raw model path value.

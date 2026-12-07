@@ -21,8 +21,9 @@ this build does not implement is told so with a typed error.
 
 from __future__ import annotations
 
+import platform
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -49,6 +50,8 @@ MODEL_CONFIDENCE_FLOOR: Final[float] = 0.5
 #: Fixed forest size. Deliberately not tuned: this milestone establishes the
 #: training path, not a model-selection result.
 RANDOM_FOREST_TREES: Final[int] = 200
+
+MetadataValue = str | int | float | bool | None
 
 
 class ClassifierSource(StrEnum):
@@ -98,6 +101,30 @@ def _class_code(value: object) -> int:
     if not 0 <= code < CLASS_COUNT:
         raise TrainingError(f"Class code {code} is outside the trainable vocabulary.")
     return code
+
+
+def _runtime_versions() -> dict[str, str]:
+    """Return runtime versions needed to reproduce a fitted artifact."""
+    import sklearn
+
+    return {
+        "python": platform.python_version(),
+        "numpy": str(np.__version__),
+        "scikit_learn": str(sklearn.__version__),
+    }
+
+
+def _model_configuration(
+    estimator: object, *, random_state: int
+) -> dict[str, MetadataValue]:
+    """Return the estimator configuration actually used for a fit."""
+    return {
+        "estimator": type(estimator).__name__,
+        "n_estimators": getattr(estimator, "n_estimators", RANDOM_FOREST_TREES),
+        "random_state": getattr(estimator, "random_state", random_state),
+        "class_weight": getattr(estimator, "class_weight", "balanced"),
+        "n_jobs": getattr(estimator, "n_jobs", 1),
+    }
 
 
 class _AlignedEstimator:
@@ -171,6 +198,9 @@ class TrainingRequest:
         version: Version label for the resulting artifact.
         allow_incomplete_dataset: Explicit opt-in for a dataset that was only
             partially loaded from its sources.
+        split_seed: Seed used by the deterministic splitter, when known.
+        split_proportions: Requested split proportions, when known.
+        source_file_sha256: Dataset source-file name to SHA-256 digest.
     """
 
     dataset: TrainingDataset
@@ -179,6 +209,9 @@ class TrainingRequest:
     random_state: int = RANDOM_STATE
     version: str = MODEL_VERSION
     allow_incomplete_dataset: bool = False
+    split_seed: int | None = None
+    split_proportions: Mapping[str, float] = field(default_factory=dict)
+    source_file_sha256: tuple[tuple[str, str], ...] = ()
 
     def validate(self) -> None:
         """Check the request can produce a model.
@@ -221,6 +254,12 @@ class TrainingRun:
         trained_at: When the run finished.
         dataset_complete: Whether the source load was complete.
         incomplete_reasons: Explanations retained when the load was incomplete.
+        random_state: Seed used by the fitted estimator.
+        model_config: Estimator hyperparameters used for the fit.
+        split_seed: Seed used by the deterministic splitter.
+        split_proportions: Requested split proportions.
+        source_file_sha256: Dataset source-file name to SHA-256 digest.
+        versions: Runtime library versions recorded at fit time.
     """
 
     model_name: str
@@ -232,6 +271,12 @@ class TrainingRun:
     trained_at: datetime
     dataset_complete: bool = True
     incomplete_reasons: tuple[str, ...] = ()
+    random_state: int | None = None
+    model_config: Mapping[str, MetadataValue] = field(default_factory=dict)
+    split_seed: int | None = None
+    split_proportions: Mapping[str, float] = field(default_factory=dict)
+    source_file_sha256: tuple[tuple[str, str], ...] = ()
+    versions: Mapping[str, str] = field(default_factory=dict)
 
 
 class Classifier(ABC):
@@ -279,10 +324,9 @@ class RuleBasedClassifier(Classifier):
     """The detector that exists today, behind the shared contract.
 
     Wraps :func:`~app.services.prediction_service.detect_attack` without
-    reinterpreting it. Its thresholds, its corroboration counting and its
-    treatment of file-supplied labels are unchanged; the only thing added is the
-    provenance stamp, so a result produced by this path is distinguishable from a
-    learned one.
+    reinterpreting it. Its thresholds and corroboration counting are unchanged;
+    the only thing added is the provenance stamp, so a result produced by this
+    path is distinguishable from a learned one.
     """
 
     @property
@@ -322,7 +366,13 @@ class RuleBasedClassifier(Classifier):
         )
 
 
-def build_training_run(request: TrainingRequest, *, trained_at: datetime) -> TrainingRun:
+def build_training_run(
+    request: TrainingRequest,
+    *,
+    trained_at: datetime,
+    model_config: Mapping[str, MetadataValue] | None = None,
+    versions: Mapping[str, str] | None = None,
+) -> TrainingRun:
     """Describe the artifact a completed run leaves behind.
 
     Separated from fitting so the shape of a run's metadata is settled and
@@ -331,6 +381,8 @@ def build_training_run(request: TrainingRequest, *, trained_at: datetime) -> Tra
     Args:
         request: The validated request describing the run.
         trained_at: When the run finished.
+        model_config: Estimator configuration to record on the run.
+        versions: Runtime versions to record on the run.
 
     Returns:
         TrainingRun: Metadata for the resulting artifact.
@@ -349,6 +401,12 @@ def build_training_run(request: TrainingRequest, *, trained_at: datetime) -> Tra
         trained_at=trained_at,
         dataset_complete=request.dataset.completeness.complete,
         incomplete_reasons=request.dataset.completeness.reasons,
+        random_state=request.random_state,
+        model_config=dict(model_config or {}),
+        split_seed=request.split_seed,
+        split_proportions=dict(request.split_proportions),
+        source_file_sha256=request.source_file_sha256,
+        versions=dict(versions or {}),
     )
 
 
@@ -418,6 +476,15 @@ def train_classifier(
     estimator.fit(features, codes)
     present_codes = tuple(int(code) for code in np.unique(codes))
     aligned = _AlignedEstimator(estimator, present_codes)
+    model_config = _model_configuration(estimator, random_state=request.random_state)
+    versions = _runtime_versions()
+    trained_at = datetime.now(timezone.utc)
+    run = build_training_run(
+        request,
+        trained_at=trained_at,
+        model_config=model_config,
+        versions=versions,
+    )
 
     from src.inference import ArtifactMetadata, ModelArtifact, ModelClassifier
 
@@ -428,12 +495,21 @@ def train_classifier(
             version=request.version,
             feature_order=request.feature_order,
             classes=TRAINABLE_ATTACK_TYPES,
+            random_state=request.random_state,
+            model_config=model_config,
+            class_to_index={
+                attack_type: label_to_index(attack_type)
+                for attack_type in TRAINABLE_ATTACK_TYPES
+            },
+            training_rows=len(request.dataset),
+            split_seed=request.split_seed,
+            split_proportions=request.split_proportions,
+            source_file_sha256=request.source_file_sha256,
+            versions=versions,
         ),
     )
     artifact.validate()
-    return ModelClassifier(artifact), build_training_run(
-        request, trained_at=datetime.now(timezone.utc)
-    )
+    return ModelClassifier(artifact), run
 
 
 def summarise_run(run: TrainingRun) -> str:

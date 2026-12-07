@@ -28,6 +28,7 @@ from app.database.base import Base
 
 BACKEND_DIR: Path = Path(__file__).resolve().parents[1]
 INITIAL_REVISION: str = "3b8caabe1c5f"
+HEAD_REVISION: str = "a1f4c9d2e7b3"
 
 
 class TableContract(NamedTuple):
@@ -65,9 +66,21 @@ EXPECTED_SCHEMA: dict[str, TableContract] = {
         (),
     ),
     "audit_logs": TableContract(
-        ("id", "user_id", "action_performed", "timestamp", "ip_address"),
+        (
+            "id",
+            "user_id",
+            "action_performed",
+            "timestamp",
+            "ip_address",
+            "target_user_id",
+            "previous_role",
+            "new_role",
+        ),
         ("id",),
-        ((("user_id",), "users", ("id",)),),
+        (
+            (("target_user_id",), "users", ("id",)),
+            (("user_id",), "users", ("id",)),
+        ),
         (),
     ),
     "model_versions": TableContract(
@@ -100,12 +113,17 @@ def _metadata_contract(table_name: str) -> TableContract:
     """
     table = Base.metadata.tables[table_name]
     foreign_keys = tuple(
-        (
-            (foreign_key.parent.name,),
-            foreign_key.target_fullname.split(".")[0],
-            (foreign_key.target_fullname.split(".")[1],),
+        sorted(
+            (
+                (
+                    (foreign_key.parent.name,),
+                    foreign_key.target_fullname.split(".")[0],
+                    (foreign_key.target_fullname.split(".")[1],),
+                )
+                for foreign_key in table.foreign_keys
+            ),
+            key=lambda foreign_key: foreign_key[0],
         )
-        for foreign_key in table.foreign_keys
     )
     return TableContract(
         tuple(column.name for column in table.columns),
@@ -130,12 +148,17 @@ def _migrated_contract(inspector: Inspector, table_name: str) -> TableContract:
         TableContract: Structural contract reflected from the database.
     """
     foreign_keys = tuple(
-        (
-            tuple(key["constrained_columns"]),
-            key["referred_table"],
-            tuple(key["referred_columns"]),
+        sorted(
+            (
+                (
+                    tuple(key["constrained_columns"]),
+                    key["referred_table"],
+                    tuple(key["referred_columns"]),
+                )
+                for key in inspector.get_foreign_keys(table_name)
+            ),
+            key=lambda foreign_key: foreign_key[0],
         )
-        for key in inspector.get_foreign_keys(table_name)
     )
     return TableContract(
         tuple(column["name"] for column in inspector.get_columns(table_name)),
@@ -189,18 +212,19 @@ def test_revision_input_metadata_matches_expected_schema(table_name: str) -> Non
     assert _metadata_contract(table_name) == EXPECTED_SCHEMA[table_name]
 
 
-def test_initial_revision_is_the_only_head(
+def test_the_migration_chain_has_one_root_and_one_head(
     migration_environment: tuple[Config, str],
 ) -> None:
-    """The migration chain consists of one root revision.
+    """The chain runs from the initial revision to the current head.
 
     Args:
         migration_environment: Temporary Alembic configuration and database URL.
     """
     config, _ = migration_environment
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_current_head() == INITIAL_REVISION
+    assert scripts.get_current_head() == HEAD_REVISION
     assert scripts.get_revisions(INITIAL_REVISION)[0].down_revision is None
+    assert scripts.get_revisions(HEAD_REVISION)[0].down_revision == INITIAL_REVISION
 
 
 def test_upgrade_creates_the_declared_schema(
@@ -231,11 +255,80 @@ def test_upgrade_creates_the_declared_schema(
             version = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
             ).scalar()
-            assert version == INITIAL_REVISION
+            assert version == HEAD_REVISION
             differences = compare_metadata(
                 MigrationContext.configure(connection), Base.metadata
             )
             assert differences == []
+    finally:
+        engine.dispose()
+
+
+def test_role_change_migration_preserves_existing_audit_rows(
+    migration_environment: tuple[Config, str],
+) -> None:
+    """Upgrading adds nullable metadata without rewriting existing audit rows.
+
+    Args:
+        migration_environment: Temporary Alembic configuration and database URL.
+    """
+    config, url = migration_environment
+    command.upgrade(config, INITIAL_REVISION)
+
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO users "
+                "(id, name, email, password_hash, role, created_at) "
+                "VALUES (7, 'Existing User', 'existing@example.com', 'hash', "
+                "'Viewer', '2026-01-02 03:04:05.000000')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO audit_logs "
+                "(id, user_id, action_performed, timestamp, ip_address) "
+                "VALUES (11, 7, 'report.generated', "
+                "'2026-01-02 03:04:05.000000', '203.0.113.5')"
+            )
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            upgraded = connection.exec_driver_sql(
+                "SELECT user_id, action_performed, timestamp, ip_address, "
+                "target_user_id, previous_role, new_role "
+                "FROM audit_logs WHERE id = 11"
+            ).one()
+        assert upgraded[0] == 7
+        assert upgraded[1] == "report.generated"
+        assert str(upgraded[2]).startswith("2026-01-02 03:04:05")
+        assert upgraded[3] == "203.0.113.5"
+        assert (upgraded[4], upgraded[5], upgraded[6]) == (None, None, None)
+
+        command.downgrade(config, INITIAL_REVISION)
+
+        with engine.connect() as connection:
+            audit_columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("audit_logs")
+            }
+            downgraded = connection.exec_driver_sql(
+                "SELECT user_id, action_performed, timestamp, ip_address "
+                "FROM audit_logs WHERE id = 11"
+            ).one()
+            owner = connection.exec_driver_sql(
+                "SELECT email, role FROM users WHERE id = 7"
+            ).one()
+        assert not audit_columns & {
+            "target_user_id",
+            "previous_role",
+            "new_role",
+        }
+        assert downgraded[0] == 7
+        assert downgraded[1] == "report.generated"
+        assert str(downgraded[2]).startswith("2026-01-02 03:04:05")
+        assert downgraded[3] == "203.0.113.5"
+        assert owner == ("existing@example.com", "Viewer")
     finally:
         engine.dispose()
 

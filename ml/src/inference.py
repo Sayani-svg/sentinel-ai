@@ -20,8 +20,9 @@ per-row scores the same way. Both fit behind one contract unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -42,6 +43,8 @@ from src.model_training import (
     RuleBasedClassifier,
 )
 from src.preprocessing import TRAINABLE_ATTACK_TYPES
+
+MetadataValue = str | int | float | bool | None
 
 
 class InferenceError(RuntimeError):
@@ -113,27 +116,43 @@ class ArtifactMetadata:
     A pickled estimator alone is not deployable. Without :attr:`feature_order`,
     a vector built in a different column order is fed to the model and produces
     confident wrong answers; without :attr:`classes`, its probability columns
-    cannot be read back to labels at all. Both are therefore stored with the
-    artifact and both are checked on load.
+    cannot be read back to labels at all. Reproducibility fields carry the
+    training configuration and dataset identity needed to audit a run.
 
     Attributes:
         model_name: Estimator identifier, matching ``Settings.DEFAULT_MODEL``.
         version: Version label, matching ``Settings.MODEL_VERSION``.
         feature_order: Feature names, in the positional order the estimator expects.
         classes: Classes, in the order ``predict_proba`` returns its columns.
+        random_state: Seed used by the fitted estimator.
+        model_config: Estimator hyperparameters used for the fit.
+        class_to_index: Explicit class-to-code mapping for probability columns.
+        training_rows: Number of rows consumed by the fit.
+        split_seed: Seed used by the deterministic splitter.
+        split_proportions: Requested row proportions for the split.
+        source_file_sha256: Source file name to SHA-256 digest.
+        versions: Runtime library versions recorded at fit time.
     """
 
     model_name: str
     version: str
     feature_order: tuple[str, ...]
     classes: tuple[AttackType, ...]
+    random_state: int | None = None
+    model_config: Mapping[str, MetadataValue] = field(default_factory=dict)
+    class_to_index: Mapping[AttackType, int] = field(default_factory=dict)
+    training_rows: int | None = None
+    split_seed: int | None = None
+    split_proportions: Mapping[str, float] = field(default_factory=dict)
+    source_file_sha256: tuple[tuple[str, str], ...] = ()
+    versions: Mapping[str, str] = field(default_factory=dict)
 
     def validate(self) -> None:
         """Check the metadata against this build's contract.
 
         Raises:
-            ArtifactContractError: If the recorded classes are not the trainable
-                vocabulary, or if the probability column count would not match.
+            ArtifactContractError: If the recorded classes, reproducibility
+                fields or probability column count disagree with this build.
             FeatureOrderError: If the feature order does not match this build's.
         """
         unknown = [
@@ -148,6 +167,38 @@ class ArtifactMetadata:
                 f"{', '.join(a.value for a in TRAINABLE_ATTACK_TYPES)}."
             )
         assert_feature_order(self.feature_order)
+        if self.random_state is not None and self.random_state < 0:
+            raise ArtifactContractError("The recorded random state is negative.")
+        if self.training_rows is not None and self.training_rows < 0:
+            raise ArtifactContractError("The recorded training row count is negative.")
+        if self.class_to_index:
+            expected = {
+                attack_type: index for index, attack_type in enumerate(self.classes)
+            }
+            if dict(self.class_to_index) != expected:
+                raise ArtifactContractError(
+                    "The recorded class-to-code mapping disagrees with the "
+                    "artifact's class order."
+                )
+        if self.split_seed is not None and self.split_seed < 0:
+            raise ArtifactContractError("The recorded split seed is negative.")
+        if self.split_proportions:
+            values = tuple(self.split_proportions.values())
+            if any(not math.isfinite(float(value)) or float(value) <= 0 for value in values):
+                raise ArtifactContractError(
+                    "The recorded split proportions must be finite and positive."
+                )
+            if not math.isclose(sum(float(value) for value in values), 1.0, abs_tol=1e-9):
+                raise ArtifactContractError(
+                    "The recorded split proportions must sum to 1.0."
+                )
+        for name, digest in self.source_file_sha256:
+            if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+                raise ArtifactContractError(
+                    f"The recorded SHA-256 digest for {name!r} is malformed."
+                )
+        if any(not isinstance(value, str) for value in self.versions.values()):
+            raise ArtifactContractError("Recorded runtime versions must be strings.")
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,6 +42,8 @@ class AuditAction(StrEnum):
     REPORT_RETRIEVED = "report.retrieved"
     #: A report was downloaded as a file.
     REPORT_DOWNLOADED = "report.downloaded"
+    ADMIN_BOOTSTRAPPED = "admin.bootstrapped"
+    USER_ROLE_CHANGED = "user.role_changed"
 
 
 #: Canonical audit action values, kept as plain strings so they can be compared
@@ -61,3 +63,12 @@ class AuditLogRead(BaseModel):
     action_performed: str = Field(description="Action recorded, as stored.")
     timestamp: datetime
     ip_address: str
+    target_user_id: int | None = Field(
+        default=None, description="Account affected by the action, when applicable."
+    )
+    previous_role: str | None = Field(
+        default=None, description="Role held by the target before the change."
+    )
+    new_role: str | None = Field(
+        default=None, description="Role granted to the target by the change."
+    )

@@ -3,10 +3,13 @@ python-multipart
 uvicorn
 pydantic
 pydantic-settings
-sqlalchemy
+sqlalchemy>=2.0,<2.1
 psycopg2-binary
 alembic
 PyJWT
 bcrypt
 pytest
 httpx
+numpy
+scikit-learn
+joblib

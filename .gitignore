@@ -1,31 +1,42 @@
 # Python
 __pycache__/
 *.py[cod]
-*.class
-
-# Virtual environments
 .venv/
 venv/
-env/
-ENV/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# Environment / secrets
+# Environment and secrets
 .env
 .env.*
 !.env.example
 
-# Testing / coverage
-.pytest_cache/
-.coverage
-htmlcov/
+# Frontend
+frontend/node_modules/
+frontend/dist/
 
-# IDE
+# IDE and OS
 .vscode/
 .idea/
-
-# OS
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs and runtime files
 *.log
+logs/
+uploads/
+reports/
+*.db
+test.db
+
+# ML research cache and datasets
+ml/cache/
+ml/dataset/MachineLearningCVE/
+
+# Large trained models
+ml/models/*.pkl
+
+# TypeScript
+*.tsbuildinfo

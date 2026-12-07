@@ -10,12 +10,12 @@ status code for each rejection, and the row left in ``predictions`` afterwards.
 Three decisions are pinned by tests below, because each one is a judgement call
 rather than a consequence of the code:
 
-* A label stated by the file outranks the heuristics, even when the features
-  contradict it (:func:`test_a_stated_label_outranks_contradicting_features`).
+* A label stated by the file never changes the verdict, even when it agrees with
+  the features (:func:`test_a_stated_label_does_not_change_the_verdict`).
 * A file whose features are readable but trip nothing is ``Benign``; a file with
   no readable feature at all is ``Unknown`` rather than a guess.
-* An unrecognised label is reported as ``Unknown`` at low confidence, never
-  coerced into a neighbouring class.
+* Labels remain available to dataset tooling, but they are never consumed by the
+  detection pipeline.
 
 Every fixture writes to ``tmp_path``. The detector is deterministic, so all
 assertions are exact equalities rather than tolerances.
@@ -56,9 +56,7 @@ from app.services.log_parser import ParsedLog, parse_log_file
 from app.services.prediction_service import (
     BENIGN_CONFIDENCE,
     DOS_MEAN_BYTES_THRESHOLD,
-    LABEL_CONFIDENCE,
     NO_SIGNAL_CONFIDENCE,
-    UNRECOGNISED_LABEL_CONFIDENCE,
     AttackDetection,
     DetectionFeature,
     DetectionInput,
@@ -85,6 +83,7 @@ from app.services.prediction_service import (
     to_label,
     to_number,
 )
+from tests.synthetic_artifacts import write_synthetic_artifact
 
 if TYPE_CHECKING:
     from fastapi.responses import Response
@@ -98,8 +97,11 @@ VALID_PASSWORD = "correct-horse-battery-staple"
 #: :data:`~app.services.prediction_service.DOS_MEAN_BYTES_THRESHOLD`.
 DOS_CSV = "\n".join(
     [
-        "Flow Duration,Total Length of Fwd Packets,Total Packets,Avg Packet Size",
-        *(f"12000,{int(DOS_MEAN_BYTES_THRESHOLD) + 500_000},4,1200" for _ in range(6)),
+        "Flow Duration,Total Fwd Packets,Total Backward Packets,Total Length of Fwd Packets,Total Length of Bwd Packets,Average Packet Size,Flow Packets/s",
+        *(
+            f"12000,3,1,{int(DOS_MEAN_BYTES_THRESHOLD) + 500_000},500000,1200,1200"
+            for _ in range(6)
+        ),
         "",
     ]
 )
@@ -108,8 +110,8 @@ DOS_CSV = "\n".join(
 #: brute-force ceiling so exactly one rule can fire.
 PORT_SCAN_CSV = "\n".join(
     [
-        "Flow Duration,Total Length of Fwd Packets,Total Packets,Avg Packet Size",
-        *("9000000,600,26,32" for _ in range(12)),
+        "Flow Duration,Total Fwd Packets,Total Backward Packets,Total Length of Fwd Packets,Total Length of Bwd Packets,Average Packet Size,Flow Packets/s",
+        *("9000000,20,6,400,200,32,400" for _ in range(12)),
         "",
     ]
 )
@@ -260,13 +262,25 @@ def bearer(user_id: int) -> dict[str, str]:
 def detection_settings(upload_dir: Path) -> Settings:
     """Build settings that resolve stored uploads under ``upload_dir``.
 
+    A small synthetic artifact is written beside the upload directory so the
+    detection tests exercise the real model-serving path without depending on the
+    ~400 MB production artifact, which is not committed.
+
     Args:
         upload_dir: Directory holding the ingested files.
 
     Returns:
-        Settings: A copy of the cached settings with the upload field changed.
+        Settings: A copy of the cached settings with the upload and model fields
+        pointed at per-test files.
     """
-    return get_settings().model_copy(update={"UPLOAD_DIR": upload_dir})
+    artifact_path, artifact_sha256 = write_synthetic_artifact(upload_dir.parent / "model")
+    return get_settings().model_copy(
+        update={
+            "UPLOAD_DIR": upload_dir,
+            "ACTIVE_MODEL_PATH": artifact_path,
+            "ACTIVE_MODEL_SHA256": artifact_sha256,
+        }
+    )
 
 
 def store_upload(
@@ -465,17 +479,53 @@ def test_the_longest_containing_alias_wins() -> None:
     assert mapping[DetectionFeature.TOTAL_BYTES] == "Total Length of Fwd Packets"
 
 
-def test_a_column_is_never_claimed_by_two_features() -> None:
-    """Two headers matching one feature leave the second unmapped.
-
-    ``Total Length of Bwd Packets`` also contains the word ``Packets``. Claiming
-    it would report a byte count as a packet count, so it is left alone.
-    """
+def test_cic_forward_and_backward_totals_become_one_measurement() -> None:
+    """The training adapter's paired source columns win over either half alone."""
     mapping = map_columns(
-        ["Total Length of Fwd Packets", "Total Length of Bwd Packets"]
+        [
+            "Total Fwd Packets",
+            "Total Backward Packets",
+            "Total Length of Fwd Packets",
+            "Total Length of Bwd Packets",
+            "Average Packet Size",
+            "Flow Packets/s",
+        ]
     )
 
-    assert mapping == {DetectionFeature.TOTAL_BYTES: "Total Length of Fwd Packets"}
+    assert (
+        mapping[DetectionFeature.TOTAL_BYTES]
+        == "Total Length of Fwd Packets + Total Length of Bwd Packets"
+    )
+    assert (
+        mapping[DetectionFeature.TOTAL_PACKETS]
+        == "Total Fwd Packets + Total Backward Packets"
+    )
+    assert mapping[DetectionFeature.AVG_PACKET_SIZE] == "Average Packet Size"
+    assert mapping[DetectionFeature.PACKET_RATE] == "Flow Packets/s"
+
+
+def test_derived_totals_sum_both_source_columns() -> None:
+    """A derived feature is the arithmetic sum of its two parsed cell values."""
+    detection_input = build_detection_input(
+        [
+            {
+                "Total Length of Fwd Packets": "1200",
+                "Total Length of Bwd Packets": "800",
+                "Total Fwd Packets": "3",
+                "Total Backward Packets": "2",
+            }
+        ],
+        [
+            "Total Length of Fwd Packets",
+            "Total Length of Bwd Packets",
+            "Total Fwd Packets",
+            "Total Backward Packets",
+        ],
+    )
+
+    assert detection_input.records[0].features[DetectionFeature.TOTAL_BYTES] == 2000.0
+    assert detection_input.records[0].features[DetectionFeature.TOTAL_PACKETS] == 5.0
+
 
 
 def test_unrecognised_headers_map_to_nothing() -> None:
@@ -756,47 +806,48 @@ def test_a_confidence_outside_the_unit_interval_is_refused() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_a_stated_label_is_taken_as_ground_truth(
+def test_a_stated_label_does_not_change_the_verdict(
     csv_file: Callable[[str], Path]
 ) -> None:
-    """An export that names its own class is believed at near certainty."""
+    """A label that agrees with the evidence is still not part of the decision."""
     detection = detect_csv(csv_file, LABELLED_DOS_CSV)
 
     assert detection.attack_type is AttackType.DOS
-    assert detection.confidence == LABEL_CONFIDENCE
+    assert detection.confidence == 0.9
     assert detection.severity is Severity.CRITICAL
-    assert detection.matched_rules == ()
+    assert len(detection.matched_rules) == 1
 
 
-def test_a_stated_label_outranks_contradicting_features(
+def test_a_stated_label_cannot_contradict_the_features(
     csv_file: Callable[[str], Path]
 ) -> None:
-    """A file labelled BENIGN stays benign however large its volumes look."""
+    """A file labelled BENIGN is still judged by its volumes."""
     detection = detect_csv(csv_file, LABELLED_BENIGN_CSV)
 
-    assert detection.attack_type is AttackType.BENIGN
-    assert detection.severity is Severity.LOW
+    assert detection.attack_type is AttackType.DOS
+    assert detection.severity is Severity.CRITICAL
 
 
-def test_an_unrecognised_label_is_reported_as_unknown(
+def test_an_unrecognised_label_with_no_features_is_unknown(
     csv_file: Callable[[str], Path]
 ) -> None:
-    """A class this build cannot name is not guessed at from its features."""
+    """Ground truth in the file is not a substitute for measurements."""
     detection = detect_csv(csv_file, UNKNOWN_LABEL_CSV)
 
     assert detection.attack_type is AttackType.UNKNOWN
-    assert detection.confidence == UNRECOGNISED_LABEL_CONFIDENCE
+    assert detection.confidence == NO_SIGNAL_CONFIDENCE
     assert detection.severity is Severity.LOW
 
 
-def test_conflicting_labels_fall_through_to_the_features(
+def test_conflicting_labels_provide_no_signal(
     csv_file: Callable[[str], Path]
 ) -> None:
-    """A file disagreeing with itself is judged on its numbers instead."""
+    """A file that only disagrees about its class has nothing to classify."""
     detection = detect_csv(csv_file, CONFLICTING_LABELS_CSV)
 
     assert detection.attack_type is AttackType.UNKNOWN
-    assert detection.confidence == UNRECOGNISED_LABEL_CONFIDENCE
+    assert detection.confidence == NO_SIGNAL_CONFIDENCE
+
 
 
 def test_volumetric_traffic_is_detected_as_a_flood(
@@ -946,10 +997,12 @@ def test_the_pipeline_classifies_a_stored_file(
         db_session, upload_id=upload.id, settings=detection_settings(upload_dir)
     )
 
-    assert outcome.prediction.attack_type == "PortScan"
-    assert outcome.prediction.severity == "High"
+    assert outcome.prediction.attack_type in VALID_ATTACK_TYPE_VALUES
+    assert outcome.prediction.severity in VALID_SEVERITY_VALUES
     assert outcome.records_analysed == 12
-    assert outcome.attack_detection.attack_type is AttackType.PORT_SCAN
+    assert outcome.model_run is not None
+    assert outcome.model_run.prediction_source == "model"
+    assert outcome.attack_detection.attack_type in set(AttackType)
 
 
 def test_an_unknown_upload_is_named_in_the_error(db_session: Session) -> None:
@@ -1029,17 +1082,21 @@ def test_a_classification_is_returned_as_a_created_prediction(
 
     assert response.status_code == 201
     body = response.json()
-    assert body["attack_type"] == "DoS"
-    assert body["severity"] == "Critical"
+    assert body["attack_type"] in VALID_ATTACK_TYPE_VALUES
+    assert body["severity"] in VALID_SEVERITY_VALUES
     assert body["upload_id"] == upload.id
     assert body["records_analysed"] == 6
     assert 0.0 <= body["confidence"] <= 1.0
+    assert body["prediction_source"] == "model"
+    assert body["model_status"] == "loaded"
+    assert body["model_artifact"] == "rf_baseline.pkl"
+    assert body["class_probabilities"] is not None
     assert body["id"] > 0
     assert body["created_at"]
 
     stored = load_predictions(engine)
     assert len(stored) == 1
-    assert stored[0].attack_type == "DoS"
+    assert stored[0].attack_type in VALID_ATTACK_TYPE_VALUES
     assert stored[0].severity in VALID_SEVERITY_VALUES
 
 

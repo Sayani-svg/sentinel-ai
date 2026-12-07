@@ -12,7 +12,7 @@ import pytest
 from app.services.log_parser import parse_csv_log
 
 from src import model_export
-from src.config import RANDOM_FOREST_MODEL
+from src.config import RANDOM_FOREST_MODEL, RANDOM_STATE
 from src.dataset_validation import dataset_from_records
 from src.feature_engineering import feature_names, to_feature_space
 from src.inference import (
@@ -23,7 +23,12 @@ from src.inference import (
     select_classifier,
 )
 from src.model_export import ARTIFACT_FORMAT_VERSION, save_artifact
-from src.model_training import ClassifierSource, TrainingRequest, train_classifier
+from src.model_training import (
+    RANDOM_FOREST_TREES,
+    ClassifierSource,
+    TrainingRequest,
+    train_classifier,
+)
 from src.preprocessing import CLASS_COUNT, TRAINABLE_ATTACK_TYPES
 
 
@@ -138,3 +143,55 @@ def test_load_rejects_unknown_format_version(tmp_path: Path) -> None:
 
     with pytest.raises(ModelArtifactUnavailableError):
         load_artifact(target)
+
+
+def test_load_rejects_legacy_artifact_format(tmp_path: Path) -> None:
+    """An artifact written before the metadata schema change must be refused."""
+    artifact = _artifact()
+    target = tmp_path / "legacy.pkl"
+    joblib.dump(
+        {
+            "format_version": ARTIFACT_FORMAT_VERSION - 1,
+            "artifact": artifact,
+            "metadata": artifact.metadata,
+        },
+        target,
+    )
+
+    with pytest.raises(ModelArtifactUnavailableError, match="unsupported artifact format"):
+        load_artifact(target)
+
+
+def test_reproducibility_metadata_round_trips(tmp_path: Path) -> None:
+    """Configuration, split and dataset identity must survive save and load."""
+    proportions = {"train": 0.70, "validation": 0.15, "test": 0.15}
+    sources = (("day.csv", "a" * 64),)
+    request = TrainingRequest(
+        dataset=_dataset(),
+        model_name=RANDOM_FOREST_MODEL,
+        random_state=RANDOM_STATE,
+        split_seed=42,
+        split_proportions=proportions,
+        source_file_sha256=sources,
+    )
+    classifier, run = train_classifier(request)
+    target = tmp_path / "metadata.pkl"
+
+    save_artifact(classifier.artifact, target)
+    loaded = load_artifact(target)
+    metadata = loaded.metadata
+
+    assert metadata == classifier.artifact.metadata
+    assert metadata.random_state == RANDOM_STATE
+    assert metadata.model_config["n_estimators"] == RANDOM_FOREST_TREES
+    assert metadata.model_config["class_weight"] == "balanced"
+    assert metadata.training_rows == len(_dataset())
+    assert metadata.split_seed == 42
+    assert metadata.split_proportions == proportions
+    assert metadata.source_file_sha256 == sources
+    assert set(metadata.versions) == {"python", "numpy", "scikit_learn"}
+    assert metadata.class_to_index == {
+        attack_type: index for index, attack_type in enumerate(TRAINABLE_ATTACK_TYPES)
+    }
+    assert run.model_config == metadata.model_config
+    assert run.split_proportions == proportions
